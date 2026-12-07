@@ -618,16 +618,12 @@ void HarmonyVisualizerAudioProcessorEditor::drawChordRingAndPolygon (
         for (size_t j = i + 1; j < chord.circleIndices.size(); ++j)
         {
             const int idxB = chord.circleIndices[j];
-            int dist = std::abs (idxA - idxB);
-            if (dist > 6)
-                dist = 12 - dist;
+            const int dist = ChordEvent::circleDistance (idxA, idxB);
 
             const juce::Point<float> endPoint = projection.projectCircleIndex (idxB, z, 1.0f);
             const juce::Line<float> intervalLine (startPoint, endPoint);
 
-            const juce::Colour baseIntervalCol = (dist >= 1 && dist <= 6)
-                ? pitchLine_colours[static_cast<size_t> (dist)]
-                : juce::Colours::white;
+            const juce::Colour baseIntervalCol = getIntervalColour (dist, 1.0f);
 
             float lineAlpha = effectiveAlpha;
             // 最前面コードは発光ブルームを付加せず、線幅のみ適度に太くしてクリーンに際立たせる
