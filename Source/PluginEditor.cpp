@@ -405,41 +405,33 @@ void HarmonyVisualizerAudioProcessorEditor::drawSingleVoiceLeadingThread (
     const float toBlur   = getDepthOfFieldBlurFactor (toZ);
     const float avgBlur  = 0.5f * (fromBlur + toBlur);
 
+    auto drawGradientLayer = [&] (float width, float fromAlphaScale, float toAlphaScale)
+    {
+        juce::ColourGradient grad (
+            startColour.withMultipliedAlpha (finalFromAlpha * fromAlphaScale), pFrom.x, pFrom.y,
+            endColour.withMultipliedAlpha   (finalToAlpha   * toAlphaScale),   pTo.x,   pTo.y,
+            false);
+        g.setGradientFill (grad);
+        g.drawLine (line, width);
+    };
+
     // Layer 1: 最外層ロングテール裾野（大気中に広がる極めて淡い超広域オーラ）
     // 中心から外側へ向けて幅が指数的・幾何級数的に広がる比率を維持したまま、全体をスマートに縮小
     const float wideTailWidth = strokeWidth * (conn.isBassLine() ? 5.2f : 4.5f) * (1.0f + avgBlur * 0.70f);
-    juce::ColourGradient wideTailGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.065f + fromBlur * 0.055f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.085f + toBlur   * 0.050f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (wideTailGrad);
-    g.drawLine (line, wideTailWidth);
+    drawGradientLayer (wideTailWidth, 0.065f + fromBlur * 0.055f, 0.085f + toBlur * 0.050f);
 
     // Layer 2: 外層ソフトハロー（ロングテールの中間裾野を滑らかに繋ぐ柔らかい光彩）
     const float haloWidth = strokeWidth * (conn.isBassLine() ? 2.8f : 2.4f) * (1.0f + avgBlur * 0.55f);
-    juce::ColourGradient broadGlowGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.15f + fromBlur * 0.11f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.19f + toBlur   * 0.09f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (broadGlowGrad);
-    g.drawLine (line, haloWidth);
+    drawGradientLayer (haloWidth, 0.15f + fromBlur * 0.11f, 0.19f + toBlur * 0.09f);
 
     // Layer 3: 中間層ソフトガウスローブ（ボケの中核を担う充実した光帯）
     const float bloomWidth = strokeWidth * (conn.isBassLine() ? 1.55f : 1.35f) * (1.0f + avgBlur * 0.38f);
-    juce::ColourGradient innerBloomGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.36f + fromBlur * 0.08f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.44f + toBlur   * 0.07f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (innerBloomGrad);
-    g.drawLine (line, bloomWidth);
+    drawGradientLayer (bloomWidth, 0.36f + fromBlur * 0.08f, 0.44f + toBlur * 0.07f);
 
     // Layer 4: メインのカラー光線ビーム（奥ではエッジの鋭さを落として周囲のボケに溶け込ませる）
-    juce::ColourGradient mainBeamGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.85f * (1.0f - fromBlur * 0.45f))), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.95f * (1.0f - toBlur   * 0.45f))), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (mainBeamGrad);
-    g.drawLine (line, strokeWidth * 0.75f * (1.0f + avgBlur * 0.15f));
+    drawGradientLayer (strokeWidth * 0.75f * (1.0f + avgBlur * 0.15f),
+                       0.85f * (1.0f - fromBlur * 0.45f),
+                       0.95f * (1.0f - toBlur   * 0.45f));
 
     // Layer 5: 中心高エネルギーコア（手前はシャープなピントの芯、奥に行くほどボケて消失する）
     const float coreWidth = std::max (0.6f, strokeWidth * 0.30f);
