@@ -13,10 +13,14 @@
 #include "ChordBoundaryDetector.h"
 #include "ChordEvent.h"
 #include "ChordHistoryQueue.h"
+#include "HarmonicColour.h"
+#include "IntervalSurface.h"
 #include "PerspectiveProjection.h"
+#include "SplitResolution.h"
 #include "VoiceLeadingSolver.h"
 #include <array>
 #include <vector>
+#include <map>
 #include <cmath>
 
 //==============================================================================
@@ -67,8 +71,7 @@ public:
         if (z <= 0.0f)
             return 0.0f;
 
-        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
-        const float normalizedZ = juce::jlimit (0.0f, 1.0f, z / maxZ);
+        const float normalizedZ = getNormalizedDepthZ (z);
 
         // 距離に応じた滑らかな大気減衰カーブ（手前はクリア、中〜奥でスレート背景へ溶け込む）
         const float baseFog = 1.0f - std::exp (-2.2f * normalizedZ);
@@ -85,8 +88,7 @@ public:
         if (z <= 0.0f)
             return 0.0f;
 
-        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
-        const float normalizedZ = juce::jlimit (0.0f, 1.0f, z / maxZ);
+        const float normalizedZ = getNormalizedDepthZ (z);
 
         // 1世代奥から緩やかにボケ始め、中〜奥で滑らかにピントが外れる光学レンズ特性を近似
         return juce::jlimit (0.0f, 1.0f, 1.0f - std::exp (-2.6f * normalizedZ));
@@ -130,10 +132,68 @@ private:
     ChordHistoryQueue chordHistory { 8, 1.0f };
     PerspectiveProjection projection;
 
+    /**
+     * 深度 Z を履歴の最大深度に対して 0.0f〜1.0f に正規化して返す
+     */
+    float getNormalizedDepthZ (float z) const noexcept
+    {
+        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
+        return juce::jlimit (0.0f, 1.0f, z / maxZ);
+    }
+
     // Zソート（ペインターズアルゴリズム）描画用ヘルパー
     void drawBackgroundGuides (juce::Graphics& g);
     void drawPastChordLayers (juce::Graphics& g);
     void drawVoiceLeadingConnections (juce::Graphics& g);
+    void drawIntervalSurfaces (juce::Graphics& g, const std::vector<VoiceLeadingConnection>& connections);
+
+    // インターバル・サーフェス（光膜リボン）：世代遷移 → リボン候補 → 1枚の形状別描画 → グラデーション塗り
+    void drawTransitionSurfaces (juce::Graphics& g,
+                                 const ChordEvent& fromChord,
+                                 const ChordEvent& toChord,
+                                 int fromIdx,
+                                 int toIdx,
+                                 std::vector<VoiceLeadingConnection>& rawGroup,
+                                 const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawSplitResolutionSurfaces (juce::Graphics& g,
+                                      const std::deque<ChordEvent>& chords,
+                                      const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawPairSurfaces (juce::Graphics& g,
+                           const IntervalSurface::TransitionContext& ctx,
+                           const ChordEvent& fromChord,
+                           const ChordEvent& toChord,
+                           std::vector<VoiceLeadingConnection>& rawGroup);
+    void drawConvergenceSurfaces (juce::Graphics& g,
+                                  const IntervalSurface::TransitionContext& ctx,
+                                  const ChordEvent& fromChord,
+                                  const ChordEvent& toChord,
+                                  const std::vector<VoiceLeadingConnection>& rawGroup,
+                                  const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawIntervalSurface (juce::Graphics& g,
+                              const IntervalSurface::Style& style,
+                              const IntervalSurface::Quad& quad);
+    void fillCrossedVoiceSurface (juce::Graphics& g,
+                                  const IntervalSurface::Style& style,
+                                  const IntervalSurface::Quad& quad,
+                                  juce::Point<float> crossPt,
+                                  float ta,
+                                  float tb);
+    void fillCrossedChordEdgeSurface (juce::Graphics& g,
+                                      const IntervalSurface::Style& style,
+                                      const IntervalSurface::Quad& quad,
+                                      juce::Point<float> crossPt);
+    void fillConvexSurface (juce::Graphics& g,
+                            const IntervalSurface::Style& style,
+                            const IntervalSurface::Quad& quad);
+    void fillSurfaceWithAurora (juce::Graphics& g,
+                                const IntervalSurface::Style& style,
+                                const juce::Path& shapePath,
+                                const IntervalSurface::AuroraFill& fill);
+    juce::Colour getSurfaceColour (const IntervalSurface::Style& style, float tNorm, float alpha) const;
+
+    // リボンの縁になった声部線へ、リボンの色をわずかに混ぜるための記録（毎フレーム、リボン描画時に更新し、線の描画時に参照）
+    void recordSurfaceLineTint (const VoiceLeadingConnection& conn, const IntervalSurface::Style& style);
+    std::map<IntervalSurface::ThreadKey, IntervalSurface::LineTint> surfaceLineTints;
     void drawSingleVoiceLeadingThread (juce::Graphics& g,
                                        const VoiceLeadingConnection& conn,
                                        float fromZ,

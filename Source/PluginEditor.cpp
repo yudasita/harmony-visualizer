@@ -308,11 +308,854 @@ void HarmonyVisualizerAudioProcessorEditor::drawVoiceLeadingConnections (juce::G
         }
     };
 
+    // 0. インターバル・サーフェス（光膜リボン）を最下層として描画
+    drawIntervalSurfaces (g, connections);
+
     // 1. 一般声部（PivotNote / Stepwise / Converged / TritoneResolution、世代スキップを含む）を奥から順に描画
     renderPass (false);
 
     // 2. ベースライン（骨格）をその上に重ねて描画（奥に行っても他よりしっかり残る減衰率）
     renderPass (true);
+}
+
+//==============================================================================
+// インターバル・サーフェス（光膜リボン）
+// 世代遷移ごとに「主要声部スレッド抽出 → リボン候補生成 → 1枚ずつ形状別に描画」の順で処理する
+//==============================================================================
+namespace
+{
+    // グラデーションの中間ストップ数（色相が大きく動く遷移でも段差が見えないよう細かく取る）
+    constexpr int kSurfaceInnerStops = 8;
+
+    // 最新遷移のみに重ねるラジアル光沢の強さ・白への混色
+    constexpr float kSheenAlphaScale = 0.32f;
+    constexpr float kSheenWhiteMix   = 0.34f;
+
+    // リボンの縁になる声部線へ混ぜるリボン色の割合。
+    // 声部自身の色（動いた距離の意味）を主としたまま、リボンとの一体感だけを足す程度に抑える
+    constexpr float kLineRibbonTintMix = 0.25f;
+
+    // 世代遷移ごとのグループ化キー（奥の世代から手前の世代へ描画する Painter's Algorithm 順）
+    struct TransitionKey
+    {
+        int fromIdx;
+        int toIdx;
+        bool operator< (const TransitionKey& o) const noexcept
+        {
+            if (fromIdx != o.fromIdx)
+                return fromIdx > o.fromIdx;
+            return toIdx > o.toIdx;
+        }
+    };
+
+    int connectionPriority (const VoiceLeadingConnection& c) noexcept
+    {
+        switch (c.type)
+        {
+            case VoiceLeadingConnection::Type::TritoneResolution: return 5;
+            case VoiceLeadingConnection::Type::Stepwise:          return 4;
+            case VoiceLeadingConnection::Type::PivotNote:         return 3;
+            case VoiceLeadingConnection::Type::BassLine:          return 2;
+            case VoiceLeadingConnection::Type::Converged:         return 1;
+        }
+        return 0;
+    }
+
+    // 指定したコード上に実際に描画されるポリゴン辺またはトライトーン軸が存在するかを判定
+    bool hasDrawnChordEdge (const ChordEvent& chord, int cA, int cB) noexcept
+    {
+        if (cA == cB || cA < 0 || cB < 0 || cA >= 12 || cB >= 12)
+            return false;
+
+        const auto& idx = chord.circleIndices;
+        if (idx.size() < 2)
+            return false;
+
+        if (idx.size() == 2)
+            return (idx[0] == cA && idx[1] == cB) || (idx[0] == cB && idx[1] == cA);
+
+        // 五度圏順ポリゴンの外周辺（隣接ペア）
+        for (size_t k = 0; k < idx.size(); ++k)
+        {
+            const int u = idx[k];
+            const int v = idx[(k + 1) % idx.size()];
+            if ((u == cA && v == cB) || (u == cB && v == cA))
+                return true;
+        }
+
+        // 4和音以上で内角対角線として明示描画されるトライトーン軸
+        for (const auto& tp : chord.tritonePairs)
+        {
+            if ((tp.first == cA && tp.second == cB) || (tp.first == cB && tp.second == cA))
+                return true;
+        }
+
+        return false;
+    }
+
+    // 世代遷移の濃さ（最新は 1.0、古いほど・世代をスキップするほど薄くする）
+    float generationDamping (int fromIdx, int toIdx) noexcept
+    {
+        const bool isLatestTransition = (toIdx == 0);
+        const float skipDamp = ((fromIdx - toIdx) >= 2) ? 0.72f : 1.0f;
+        const float ageDamp = isLatestTransition
+            ? 1.0f
+            : std::max (0.0f, 0.58f - 0.15f * static_cast<float> (toIdx));
+        return ageDamp * skipDamp;
+    }
+
+    // 同一の五度圏頂点からの重複分岐・収束（オクターブ重複やベース跳躍の二重化）を整理し、
+    // 各五度圏頂点につき最も和声的優先度の高い1対1の主要声部スレッドを、五度圏インデックス順で返す
+    std::vector<VoiceLeadingConnection> selectPrimaryThreads (std::vector<VoiceLeadingConnection>& rawGroup)
+    {
+        std::sort (rawGroup.begin(), rawGroup.end(),
+                   [] (const VoiceLeadingConnection& a, const VoiceLeadingConnection& b)
+                   {
+                       const int pa = connectionPriority (a);
+                       const int pb = connectionPriority (b);
+                       if (pa != pb)
+                           return pa > pb;
+                       return std::abs (a.toMidiNote - a.fromMidiNote) < std::abs (b.toMidiNote - b.fromMidiNote);
+                   });
+
+        std::vector<VoiceLeadingConnection> primaryThreads;
+        primaryThreads.reserve (rawGroup.size());
+        juce::uint16 usedFromMask = 0;
+        juce::uint16 usedToMask   = 0;
+
+        for (const auto& conn : rawGroup)
+        {
+            if (conn.fromCircleIndex < 0 || conn.fromCircleIndex >= 12
+                || conn.toCircleIndex < 0 || conn.toCircleIndex >= 12)
+            {
+                continue;
+            }
+
+            const juce::uint16 fromBit = static_cast<juce::uint16> (1u << conn.fromCircleIndex);
+            const juce::uint16 toBit   = static_cast<juce::uint16> (1u << conn.toCircleIndex);
+
+            if ((usedFromMask & fromBit) != 0 || (usedToMask & toBit) != 0)
+                continue;
+
+            usedFromMask |= fromBit;
+            usedToMask   |= toBit;
+            primaryThreads.push_back (conn);
+        }
+
+        std::sort (primaryThreads.begin(), primaryThreads.end(),
+                   [] (const VoiceLeadingConnection& a, const VoiceLeadingConnection& b)
+                   {
+                       return a.fromCircleIndex < b.fromCircleIndex;
+                   });
+
+        return primaryThreads;
+    }
+
+    // 2本の主要声部スレッドの全ペアから、実際にコード辺として描画され、かつ綺麗な凸面になるリボン候補を作る
+    std::vector<IntervalSurface::Candidate> collectSurfaceCandidates (
+        const std::vector<VoiceLeadingConnection>& primaryThreads,
+        const ChordEvent& fromChord,
+        const ChordEvent& toChord,
+        float fromZ,
+        float toZ,
+        const PerspectiveProjection& projection)
+    {
+        std::vector<IntervalSurface::Candidate> surfaces;
+
+        for (size_t a = 0; a < primaryThreads.size(); ++a)
+        {
+            for (size_t b = a + 1; b < primaryThreads.size(); ++b)
+            {
+                const auto& cA = primaryThreads[a];
+                const auto& cB = primaryThreads[b];
+
+                const int fromA = cA.fromCircleIndex;
+                const int fromB = cB.fromCircleIndex;
+                const int toA   = cA.toCircleIndex;
+                const int toB   = cB.toCircleIndex;
+
+                // 始点・終点ともに、実際にコードポリゴン（またはトライトーン軸）として描画される辺のみを対象とする
+                if (! hasDrawnChordEdge (fromChord, fromA, fromB)
+                    || ! hasDrawnChordEdge (toChord, toA, toB))
+                {
+                    continue;
+                }
+
+                const int distFrom = ChordEvent::circleDistance (fromA, fromB);
+                const int distTo   = ChordEvent::circleDistance (toA, toB);
+                if (distFrom <= 0 || distTo <= 0)
+                    continue;
+
+                const bool isTritoneEvent = (distFrom == 6 || distTo == 6);
+
+                // 非トライトーン辺は、五度圏上の向きが反転する折れ重なりや自己交差リボンを除外し、クリーンな凸面のみを残す
+                if (! isTritoneEvent)
+                {
+                    const int dFrom = IntervalSurface::signedCircleDelta (fromA, fromB);
+                    const int dTo   = IntervalSurface::signedCircleDelta (toA, toB);
+                    if (dFrom * dTo <= 0)
+                        continue;
+
+                    const juce::Point<float> pFromA = projection.projectCircleIndex (fromA, fromZ, 1.0f);
+                    const juce::Point<float> pFromB = projection.projectCircleIndex (fromB, fromZ, 1.0f);
+                    const juce::Point<float> pToA   = projection.projectCircleIndex (toA,   toZ,   1.0f);
+                    const juce::Point<float> pToB   = projection.projectCircleIndex (toB,   toZ,   1.0f);
+
+                    if (IntervalSurface::segmentsProperlyIntersect (pFromA, pToA, pFromB, pToB)
+                        || IntervalSurface::segmentsProperlyIntersect (pFromA, pFromB, pToA, pToB))
+                    {
+                        continue;
+                    }
+                }
+
+                surfaces.push_back ({ a, b, distFrom, distTo, isTritoneEvent, (distFrom != distTo) });
+            }
+        }
+
+        return surfaces;
+    }
+
+    // 3和音以上の閉じたポリゴンで全外周辺の非トライトーン面が同時に残った場合、
+    // 残りの面と完全に重なる最大スパンの折り返し辺1つを除外して二重塗りの濁りを防ぐ
+    void dropRedundantWrapSurface (std::vector<IntervalSurface::Candidate>& surfaces, const ChordEvent& fromChord)
+    {
+        if (fromChord.circleIndices.size() < 3 || surfaces.size() < fromChord.circleIndices.size())
+            return;
+
+        int dropIdx = -1;
+        int maxSpanScore = -1;
+        for (size_t i = 0; i < surfaces.size(); ++i)
+        {
+            if (surfaces[i].isTritoneEvent)
+                continue;
+
+            const int spanScore = (surfaces[i].distFrom + surfaces[i].distTo) * 2
+                                  + (surfaces[i].hasIntervalChange ? 0 : 1);
+            if (spanScore > maxSpanScore)
+            {
+                maxSpanScore = spanScore;
+                dropIdx = static_cast<int> (i);
+            }
+        }
+
+        if (dropIdx >= 0)
+            surfaces.erase (surfaces.begin() + dropIdx);
+    }
+
+    // 音程が変化・解決する面を主役とし、平行移動面（distFrom == distTo）は繊細なガラス膜に抑える
+    float peakSurfaceOpacity (const IntervalSurface::Candidate& surf, bool isLatestTransition) noexcept
+    {
+        if (surf.isTritoneEvent)
+            return isLatestTransition ? 0.30f : 0.16f;
+        if (surf.hasIntervalChange)
+            return isLatestTransition ? 0.23f : 0.12f;
+        return isLatestTransition ? 0.12f : 0.06f;
+    }
+
+    // 世代遷移の共通条件（世代減衰・コードのアルファ）を反映した、リボン1枚分のスタイルを作る
+    IntervalSurface::Style makeSurfaceStyle (const IntervalSurface::TransitionContext& ctx,
+                                             juce::Colour colFrom,
+                                             juce::Colour colTo,
+                                             float aerialResistance,
+                                             float peakOpacity) noexcept
+    {
+        IntervalSurface::Style style;
+        style.colFrom = colFrom;
+        style.colTo   = colTo;
+        style.fromZ = ctx.fromZ;
+        style.toZ   = ctx.toZ;
+        style.aerialResistance = aerialResistance;
+        style.opacityFrom = peakOpacity * 0.72f * ctx.genDamp * ctx.fromAlpha;
+        style.opacityTo   = peakOpacity * 1.00f * ctx.genDamp * ctx.toAlpha;
+        style.isLatestTransition = ctx.isLatestTransition;
+        return style;
+    }
+
+    // 単音への収束リボン（始点のトライトーンペア -> 終点の1音）の不透明度。
+    // 3度などへの完全な解決よりも解決感が弱いため、トライトーン面より抑える
+    constexpr float kConvergenceOpacityScale = 0.70f;
+
+    // 始点コードのトライトーンペアのどちらかが、終点の単音へ接続している場合の収束リボン
+    struct ConvergenceRibbon
+    {
+        std::pair<int, int> fromPair;                     // 始点のトライトーンペア（五度圏インデックス）
+        std::vector<VoiceLeadingConnection> threads;      // そのペアから単音へ接続している声部線
+    };
+
+    // 同じ始点コード・同じトライトーンペアが、別々の世代で解決するリボンに既に含まれているか
+    bool isPairClaimedBySplit (const std::vector<SplitResolution::Resolution>& splits,
+                               int fromIdx,
+                               const std::pair<int, int>& pair) noexcept
+    {
+        for (const auto& split : splits)
+        {
+            if (split.fromIdx == fromIdx && split.fromPair == pair)
+                return true;
+        }
+        return false;
+    }
+
+    std::vector<ConvergenceRibbon> collectConvergenceRibbons (
+        const std::vector<VoiceLeadingConnection>& rawGroup,
+        const ChordEvent& fromChord,
+        const ChordEvent& toChord,
+        int fromIdx,
+        const std::vector<SplitResolution::Resolution>& splits)
+    {
+        std::vector<ConvergenceRibbon> ribbons;
+        if (toChord.circleIndices.size() != 1)
+            return ribbons;
+
+        const int target = toChord.circleIndices.front();
+        for (const auto& pair : fromChord.tritonePairs)
+        {
+            // もう一方の音が別の世代で解決する場合は、そちらのリボン（片方ずつの解決）に任せる
+            if (isPairClaimedBySplit (splits, fromIdx, pair))
+                continue;
+
+            ConvergenceRibbon ribbon;
+            ribbon.fromPair = pair;
+            for (const auto& conn : rawGroup)
+            {
+                if (conn.toCircleIndex == target
+                    && (conn.fromCircleIndex == pair.first || conn.fromCircleIndex == pair.second))
+                {
+                    ribbon.threads.push_back (conn);
+                }
+            }
+
+            if (! ribbon.threads.empty())
+                ribbons.push_back (std::move (ribbon));
+        }
+
+        return ribbons;
+    }
+}
+
+void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurfaces (
+    juce::Graphics& g,
+    const std::vector<VoiceLeadingConnection>& connections)
+{
+    // 前フレームの記録を破棄（リボンが無いフレームで古い色が残らないよう、早期 return より前に行う）
+    surfaceLineTints.clear();
+
+    const auto& chords = chordHistory.getChords();
+    if (chords.size() <= 1 || connections.empty())
+        return;
+
+    std::map<TransitionKey, std::vector<VoiceLeadingConnection>> genGroups;
+    for (const auto& conn : connections)
+    {
+        if (conn.generationSpan > 2)
+            continue;
+
+        genGroups[{ conn.fromGenerationIndex, conn.toGenerationIndex }].push_back (conn);
+    }
+
+    // トライトーンの2音が別々の世代で解決する場合（片方ずつの解決・世代をまたぐ解決）は、世代グループをまたいで別途リボンにする
+    const auto splitResolutions = SplitResolution::collect (connections, chords);
+
+    for (auto& entry : genGroups)
+    {
+        const int fromIdx = entry.first.fromIdx;
+        const int toIdx   = entry.first.toIdx;
+
+        if (fromIdx <= toIdx || fromIdx < 0 || toIdx < 0
+            || static_cast<size_t> (fromIdx) >= chords.size()
+            || static_cast<size_t> (toIdx)   >= chords.size())
+        {
+            continue;
+        }
+
+        const auto& fromChord = chords[static_cast<size_t> (fromIdx)];
+        const auto& toChord   = chords[static_cast<size_t> (toIdx)];
+        // 接続が1本だけでも、単音への収束リボン（トライトーンペア -> 単音）が成立し得るため 2 本未満でも通す
+        if (fromChord.isEmpty() || toChord.isEmpty() || entry.second.empty())
+            continue;
+
+        drawTransitionSurfaces (g, fromChord, toChord, fromIdx, toIdx, entry.second, splitResolutions);
+    }
+
+    // 世代をまたぐリボンは、通常のリボンの上に重ねる
+    drawSplitResolutionSurfaces (g, chords, splitResolutions);
+}
+
+void HarmonyVisualizerAudioProcessorEditor::drawTransitionSurfaces (
+    juce::Graphics& g,
+    const ChordEvent& fromChord,
+    const ChordEvent& toChord,
+    int fromIdx,
+    int toIdx,
+    std::vector<VoiceLeadingConnection>& rawGroup,
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
+{
+    const bool isLatestTransition = (toIdx == 0);
+    const float genDamp = generationDamping (fromIdx, toIdx);
+    if (genDamp <= 0.01f)
+        return;
+
+    IntervalSurface::TransitionContext ctx;
+    ctx.fromIdx = fromIdx;
+    ctx.fromZ = fromChord.zPosition;
+    ctx.toZ   = isLatestTransition ? 0.0f : toChord.zPosition;
+    ctx.genDamp = genDamp;
+    ctx.fromAlpha = fromChord.alpha;
+    ctx.toAlpha   = isLatestTransition ? 1.0f : toChord.alpha;
+    ctx.isLatestTransition = isLatestTransition;
+
+    drawPairSurfaces (g, ctx, fromChord, toChord, rawGroup);
+    drawConvergenceSurfaces (g, ctx, fromChord, toChord, rawGroup, splitResolutions);
+}
+
+// 2本の主要声部スレッドで作るリボン（コード辺 -> コード辺）
+void HarmonyVisualizerAudioProcessorEditor::drawPairSurfaces (
+    juce::Graphics& g,
+    const IntervalSurface::TransitionContext& ctx,
+    const ChordEvent& fromChord,
+    const ChordEvent& toChord,
+    std::vector<VoiceLeadingConnection>& rawGroup)
+{
+    const auto primaryThreads = selectPrimaryThreads (rawGroup);
+    if (primaryThreads.size() < 2)
+        return;
+
+    auto surfaces = collectSurfaceCandidates (primaryThreads, fromChord, toChord, ctx.fromZ, ctx.toZ, projection);
+    if (surfaces.empty())
+        return;
+
+    dropRedundantWrapSurface (surfaces, fromChord);
+
+    // トライトーン解決面が他の面の上に鮮やかに乗るよう最後に描画
+    std::stable_sort (surfaces.begin(), surfaces.end(),
+                      [] (const IntervalSurface::Candidate& lhs, const IntervalSurface::Candidate& rhs)
+                      {
+                          return static_cast<int> (lhs.isTritoneEvent) < static_cast<int> (rhs.isTritoneEvent);
+                      });
+
+    for (const auto& surf : surfaces)
+    {
+        const auto& connA = primaryThreads[surf.idxA];
+        const auto& connB = primaryThreads[surf.idxB];
+
+        const IntervalSurface::Style style = makeSurfaceStyle (ctx,
+                                                               getIntervalColour (surf.distFrom, 1.0f),
+                                                               getIntervalColour (surf.distTo,   1.0f),
+                                                               surf.isTritoneEvent ? 0.55f : 0.22f,
+                                                               peakSurfaceOpacity (surf, ctx.isLatestTransition));
+        if (style.opacityFrom < 0.004f && style.opacityTo < 0.004f)
+            continue;
+
+        const IntervalSurface::Quad quad {
+            projection.projectCircleIndex (connA.fromCircleIndex, ctx.fromZ, 1.0f),
+            projection.projectCircleIndex (connB.fromCircleIndex, ctx.fromZ, 1.0f),
+            projection.projectCircleIndex (connA.toCircleIndex,   ctx.toZ,   1.0f),
+            projection.projectCircleIndex (connB.toCircleIndex,   ctx.toZ,   1.0f)
+        };
+
+        drawIntervalSurface (g, style, quad);
+
+        recordSurfaceLineTint (connA, style);
+        recordSurfaceLineTint (connB, style);
+    }
+}
+
+// 始点のトライトーンペアが、終点の単音へ収束するリボン（三角形：トライトーン -> 1音）
+// 例: B+F -> C、G7 -> C（B->C が接続している場合）。終点が1音なので、ペアのもう一方の音に接続がなくても描く
+void HarmonyVisualizerAudioProcessorEditor::drawConvergenceSurfaces (
+    juce::Graphics& g,
+    const IntervalSurface::TransitionContext& ctx,
+    const ChordEvent& fromChord,
+    const ChordEvent& toChord,
+    const std::vector<VoiceLeadingConnection>& rawGroup,
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
+{
+    const auto ribbons = collectConvergenceRibbons (rawGroup, fromChord, toChord, ctx.fromIdx, splitResolutions);
+    if (ribbons.empty())
+        return;
+
+    // トライトーン面と同じ基準の濃さから、完全な解決（3度など）ではない分だけ抑える
+    const IntervalSurface::Candidate tritoneRef { 0, 0, 6, 0, true, true };
+    const float peakOpacity = peakSurfaceOpacity (tritoneRef, ctx.isLatestTransition) * kConvergenceOpacityScale;
+
+    const IntervalSurface::Style style = makeSurfaceStyle (ctx,
+                                                           getIntervalColour (6, 1.0f),  // 緊張（トライトーン）
+                                                           getIntervalColour (0, 1.0f),  // 1音への収束（同音）
+                                                           0.55f,
+                                                           peakOpacity);
+    if (style.opacityFrom < 0.004f && style.opacityTo < 0.004f)
+        return;
+
+    const juce::Point<float> convergencePoint = projection.projectCircleIndex (toChord.circleIndices.front(), ctx.toZ, 1.0f);
+
+    for (const auto& ribbon : ribbons)
+    {
+        const IntervalSurface::Quad quad {
+            projection.projectCircleIndex (ribbon.fromPair.first,  ctx.fromZ, 1.0f),
+            projection.projectCircleIndex (ribbon.fromPair.second, ctx.fromZ, 1.0f),
+            convergencePoint,
+            convergencePoint
+        };
+
+        drawIntervalSurface (g, style, quad);
+
+        for (const auto& thread : ribbon.threads)
+            recordSurfaceLineTint (thread, style);
+    }
+}
+
+// トライトーンの2音が別々の世代で解決するリボン（トライトーンペア -> 各音の解決先）
+// 例: B+F -> C -> C+E では、B は1世代先の C へ、F は2世代先の E へ解決する。
+// 先に解決した声部（B->C）が、その後も手前の世代まで続く（C->C）場合は、リボンの縁もその声部に沿って伸ばし、
+// 手前の辺が最新コードの C-E で平らになる多角形（B・F・E・手前の C・奥の C の五角形）にする。
+// 声部を手前の世代まで辿れない場合は、解決先の2点が異なる奥行きにある、ねじれた四角形のままにする
+void HarmonyVisualizerAudioProcessorEditor::drawSplitResolutionSurfaces (
+    juce::Graphics& g,
+    const std::deque<ChordEvent>& chords,
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
+{
+    // 解決先のコードの Z 位置とアルファ（最新コードは Z = 0、アルファ = 1）
+    auto zOf     = [&] (int idx) noexcept { return (idx == 0) ? 0.0f : chords[static_cast<size_t> (idx)].zPosition; };
+    auto alphaOf = [&] (int idx) noexcept { return (idx == 0) ? 1.0f : chords[static_cast<size_t> (idx)].alpha; };
+
+    for (const auto& split : splitResolutions)
+    {
+        const int earlyGen = split.early.toGenerationIndex;
+        const int lateGen  = split.late.toGenerationIndex;
+        const auto& fromChord = chords[static_cast<size_t> (split.fromIdx)];
+        const bool followsEarlyVoice = (split.earlyChain.size() >= 2);
+
+        const float dampEarly = generationDamping (split.fromIdx, earlyGen);
+        const float dampLate  = generationDamping (split.fromIdx, lateGen);
+        if (std::max (dampEarly, dampLate) <= 0.01f)
+            continue;
+
+        IntervalSurface::TransitionContext ctx;
+        ctx.fromIdx = split.fromIdx;
+        ctx.fromZ = fromChord.zPosition;
+        ctx.fromAlpha = fromChord.alpha;
+        ctx.isLatestTransition = (lateGen == 0);
+        if (followsEarlyVoice)
+        {
+            // 手前の辺は、後から解決する声部の世代にそろう
+            ctx.toZ       = zOf (lateGen);
+            ctx.genDamp   = dampLate;
+            ctx.toAlpha   = alphaOf (lateGen);
+        }
+        else
+        {
+            ctx.toZ       = 0.5f * (zOf (earlyGen) + zOf (lateGen));
+            ctx.genDamp   = 0.5f * (dampEarly + dampLate);
+            ctx.toAlpha   = 0.5f * (alphaOf (earlyGen) + alphaOf (lateGen));
+        }
+
+        // 先に解決した声部の、手前側の端点（辿れた場合は後から解決する声部と同じ世代、辿れない場合は解決先そのもの）
+        const SplitResolution::Node earlyEnd = followsEarlyVoice
+            ? split.earlyChain.back()
+            : SplitResolution::Node { earlyGen, split.early.toCircleIndex };
+
+        // 解決先の2音の間隔の色（C-E なら長3度）。同音ならスカイブルー
+        const int resolvedDist = ChordEvent::circleDistance (earlyEnd.circle, split.late.toCircleIndex);
+        const IntervalSurface::Candidate tritoneRef { 0, 0, 6, resolvedDist, true, true };
+        const IntervalSurface::Style style = makeSurfaceStyle (ctx,
+                                                               getIntervalColour (6, 1.0f),
+                                                               getIntervalColour (resolvedDist, 1.0f),
+                                                               0.55f,
+                                                               peakSurfaceOpacity (tritoneRef, ctx.isLatestTransition));
+        if (style.opacityFrom < 0.004f && style.opacityTo < 0.004f)
+            continue;
+
+        IntervalSurface::Quad quad {
+            projection.projectCircleIndex (split.early.fromCircleIndex, ctx.fromZ,        1.0f),
+            projection.projectCircleIndex (split.late.fromCircleIndex,  ctx.fromZ,        1.0f),
+            projection.projectCircleIndex (earlyEnd.circle,             zOf (earlyEnd.gen), 1.0f),
+            projection.projectCircleIndex (split.late.toCircleIndex,    zOf (lateGen),    1.0f)
+        };
+
+        // 経路の途中の点（末尾は手前の辺の端点なので含めない）を、先に解決した声部の縁の経由点にする
+        if (followsEarlyVoice)
+        {
+            for (size_t i = 0; i + 1 < split.earlyChain.size(); ++i)
+            {
+                const auto& node = split.earlyChain[i];
+                quad.waypointsA.push_back (projection.projectCircleIndex (node.circle, zOf (node.gen), 1.0f));
+            }
+        }
+
+        drawIntervalSurface (g, style, quad);
+
+        recordSurfaceLineTint (split.early, style);
+        recordSurfaceLineTint (split.late, style);
+    }
+}
+
+void HarmonyVisualizerAudioProcessorEditor::recordSurfaceLineTint (
+    const VoiceLeadingConnection& conn,
+    const IntervalSurface::Style& style)
+{
+    const IntervalSurface::ThreadKey key { conn.fromGenerationIndex, conn.toGenerationIndex,
+                                           conn.fromCircleIndex,     conn.toCircleIndex };
+    const float visibility = style.opacityFrom + style.opacityTo;
+
+    // 複数のリボンに接する線は、最も見えやすいリボンの色に合わせる
+    const auto existing = surfaceLineTints.find (key);
+    if (existing != surfaceLineTints.end() && existing->second.visibility >= visibility)
+        return;
+
+    surfaceLineTints[key] = { style.colFrom, style.colTo, visibility };
+}
+
+// 継ぎ目ゼロ（Zero-Seam）連続ベクター光膜描画
+// 1) 反行トライトーン等で声部線が交差する場合は、厳密な交点 X で2つの凸三角形へ分割
+// 2) コード辺同士が交差する特殊な回転ケースも、自己交差なしに2三角形へ分割
+// 3) 非交差面は単一の連続4頂点パスとして一括描画（分割筋・葉脈ゼロ）
+void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurface (
+    juce::Graphics& g,
+    const IntervalSurface::Style& style,
+    const IntervalSurface::Quad& quad)
+{
+    juce::Point<float> crossPt;
+    float ta = 0.5f, tb = 0.5f;
+
+    // 声部Aの縁が経由点を持つ場合、声部Bの線と交差し得るのは、その最初の線分
+    const juce::Point<float> firstA = quad.waypointsA.empty() ? quad.toA : quad.waypointsA.front();
+
+    if (IntervalSurface::findSegmentIntersection (quad.fromA, firstA, quad.fromB, quad.toB, crossPt, ta, tb))
+        fillCrossedVoiceSurface (g, style, quad, crossPt, ta, tb);
+    else if (IntervalSurface::findSegmentIntersection (quad.fromA, quad.fromB, quad.toA, quad.toB, crossPt, ta, tb))
+        fillCrossedChordEdgeSurface (g, style, quad, crossPt);
+    else
+        fillConvexSurface (g, style, quad);
+}
+
+void HarmonyVisualizerAudioProcessorEditor::fillCrossedVoiceSurface (
+    juce::Graphics& g,
+    const IntervalSurface::Style& style,
+    const IntervalSurface::Quad& quad,
+    juce::Point<float> crossPt,
+    float ta,
+    float tb)
+{
+    const float tCross = juce::jlimit (0.15f, 0.85f, 0.5f * (ta + tb));
+    const float alphaCross = (style.opacityFrom + (style.opacityTo - style.opacityFrom) * tCross) * 0.88f;
+
+    // Lobe 1: 始点コード辺 (fromA - fromB) から交点 X へ収束する三角形
+    juce::Path lobeFrom;
+    lobeFrom.startNewSubPath (quad.fromA);
+    lobeFrom.lineTo (quad.fromB);
+    lobeFrom.lineTo (crossPt);
+    lobeFrom.closeSubPath();
+
+    const juce::Point<float> footFrom = IntervalSurface::projectPointToLine (crossPt, quad.fromA, quad.fromB);
+
+    IntervalSurface::AuroraFill fillFrom;
+    fillFrom.axisStart  = footFrom;
+    fillFrom.axisEnd    = crossPt;
+    fillFrom.tStart     = 0.0f;
+    fillFrom.tEnd       = tCross;
+    fillFrom.alphaStart = style.opacityFrom;
+    fillFrom.alphaEnd   = alphaCross;
+    fillFrom.sheenCenter = (quad.fromA + quad.fromB + crossPt) * (1.0f / 3.0f);
+    fillFrom.sheenRadius = 0.52f * std::max (quad.fromA.getDistanceFrom (quad.fromB),
+                                             footFrom.getDistanceFrom (crossPt));
+    fillFrom.tMid       = 0.5f * tCross;
+    fillSurfaceWithAurora (g, style, lobeFrom, fillFrom);
+
+    // Lobe 2: 交点 X から終点コード辺 (toB - toA) へ開く図形（経由点がなければ三角形、あれば経由点を含む多角形）
+    juce::Path lobeTo;
+    lobeTo.startNewSubPath (crossPt);
+    lobeTo.lineTo (quad.toB);
+    lobeTo.lineTo (quad.toA);
+    for (auto it = quad.waypointsA.rbegin(); it != quad.waypointsA.rend(); ++it)
+        lobeTo.lineTo (*it);
+    lobeTo.closeSubPath();
+
+    juce::Point<float> lobeToVertexSum = crossPt + quad.toA + quad.toB;
+    for (const auto& waypoint : quad.waypointsA)
+        lobeToVertexSum += waypoint;
+    const float lobeToVertexCount = 3.0f + static_cast<float> (quad.waypointsA.size());
+
+    const juce::Point<float> footTo = IntervalSurface::projectPointToLine (crossPt, quad.toA, quad.toB);
+
+    IntervalSurface::AuroraFill fillTo;
+    fillTo.axisStart  = crossPt;
+    fillTo.axisEnd    = footTo;
+    fillTo.tStart     = tCross;
+    fillTo.tEnd       = 1.0f;
+    fillTo.alphaStart = alphaCross;
+    fillTo.alphaEnd   = style.opacityTo;
+    fillTo.sheenCenter = lobeToVertexSum * (1.0f / lobeToVertexCount);
+    fillTo.sheenRadius = 0.52f * std::max (quad.toA.getDistanceFrom (quad.toB),
+                                           footTo.getDistanceFrom (crossPt));
+    fillTo.tMid       = 0.5f * (tCross + 1.0f);
+    fillSurfaceWithAurora (g, style, lobeTo, fillTo);
+}
+
+void HarmonyVisualizerAudioProcessorEditor::fillCrossedChordEdgeSurface (
+    juce::Graphics& g,
+    const IntervalSurface::Style& style,
+    const IntervalSurface::Quad& quad,
+    juce::Point<float> crossPt)
+{
+    // 声部線A（fromA→toA）側と声部線B（fromB→toB）側の2三角形に分け、それぞれ声部線に沿って塗る
+    auto fillVoiceTriangle = [&] (juce::Point<float> from,
+                                  juce::Point<float> to,
+                                  bool crossPointFirst)
+    {
+        juce::Path tri;
+        if (crossPointFirst)
+        {
+            tri.startNewSubPath (crossPt);
+            tri.lineTo (from);
+            tri.lineTo (to);
+        }
+        else
+        {
+            tri.startNewSubPath (from);
+            tri.lineTo (crossPt);
+            tri.lineTo (to);
+        }
+        tri.closeSubPath();
+
+        IntervalSurface::AuroraFill fill;
+        fill.axisStart   = from;
+        fill.axisEnd     = to;
+        fill.tStart      = 0.0f;
+        fill.tEnd        = 1.0f;
+        fill.alphaStart  = style.opacityFrom;
+        fill.alphaEnd    = style.opacityTo;
+        fill.sheenCenter = (from + crossPt + to) * (1.0f / 3.0f);
+        fill.sheenRadius = 0.45f * from.getDistanceFrom (to);
+        fill.tMid        = 0.5f;
+        fillSurfaceWithAurora (g, style, tri, fill);
+    };
+
+    fillVoiceTriangle (quad.fromA, quad.toA, false);
+    fillVoiceTriangle (quad.fromB, quad.toB, true);
+}
+
+void HarmonyVisualizerAudioProcessorEditor::fillConvexSurface (
+    juce::Graphics& g,
+    const IntervalSurface::Style& style,
+    const IntervalSurface::Quad& quad)
+{
+    // 非交差の凸図形：分割なしの単一パス＋両コード辺の平均法線軸グラデーションで滑らかに一括描画
+    // （声部Aの縁が途中の世代を経由する場合は、その経由点を含む多角形）
+    juce::Path quadPath;
+    quadPath.startNewSubPath (quad.fromA);
+    for (const auto& waypoint : quad.waypointsA)
+        quadPath.lineTo (waypoint);
+    quadPath.lineTo (quad.toA);
+    quadPath.lineTo (quad.toB);
+    quadPath.lineTo (quad.fromB);
+    quadPath.closeSubPath();
+
+    const juce::Point<float> midFrom  = (quad.fromA + quad.fromB) * 0.5f;
+    const juce::Point<float> midTo    = (quad.toA + quad.toB) * 0.5f;
+    const juce::Point<float> centroid = (midFrom + midTo) * 0.5f;
+    const juce::Point<float> flowDir  = midTo - midFrom;
+
+    // コード辺の法線（流れの向きに揃える）
+    auto orientedEdgeNormal = [&] (juce::Point<float> e1, juce::Point<float> e2) noexcept -> juce::Point<float>
+    {
+        const juce::Point<float> edge = e2 - e1;
+        const float len = edge.getDistanceFromOrigin();
+        if (len < 1.0e-4f)
+            return {};
+
+        juce::Point<float> n (-edge.y / len, edge.x / len);
+        if (n.x * flowDir.x + n.y * flowDir.y < 0.0f)
+            n = -n;
+        return n;
+    };
+
+    juce::Point<float> axisDir = orientedEdgeNormal (quad.fromA, quad.fromB)
+                               + orientedEdgeNormal (quad.toA, quad.toB);
+    const float axisLen = axisDir.getDistanceFromOrigin();
+    if (axisLen > 1.0e-4f)
+    {
+        axisDir /= axisLen;
+    }
+    else
+    {
+        const float flowLen = flowDir.getDistanceFromOrigin();
+        axisDir = (flowLen > 1.0e-4f) ? (flowDir / flowLen) : juce::Point<float> (0.0f, -1.0f);
+    }
+
+    const float sFrom = (midFrom.x - centroid.x) * axisDir.x + (midFrom.y - centroid.y) * axisDir.y;
+    float sTo         = (midTo.x   - centroid.x) * axisDir.x + (midTo.y   - centroid.y) * axisDir.y;
+    if (std::abs (sTo - sFrom) < 2.0f)
+        sTo = sFrom + 2.0f;
+
+    IntervalSurface::AuroraFill fill;
+    fill.axisStart   = centroid + axisDir * sFrom;
+    fill.axisEnd     = centroid + axisDir * sTo;
+    fill.tStart      = 0.0f;
+    fill.tEnd        = 1.0f;
+    fill.alphaStart  = style.opacityFrom;
+    fill.alphaEnd    = style.opacityTo;
+    fill.sheenCenter = centroid;
+    fill.sheenRadius = 0.52f * std::max (quad.fromA.getDistanceFrom (quad.toB),
+                                         quad.fromB.getDistanceFrom (quad.toA));
+    fill.tMid        = 0.5f;
+    fillSurfaceWithAurora (g, style, quadPath, fill);
+}
+
+// リボン上の位置 tNorm（0=始点コード辺, 1=終点コード辺）での色：和声補間 → 空気遠近法
+juce::Colour HarmonyVisualizerAudioProcessorEditor::getSurfaceColour (
+    const IntervalSurface::Style& style,
+    float tNorm,
+    float alpha) const
+{
+    const float clamped = juce::jlimit (0.0f, 1.0f, tNorm);
+    const float zAtT = style.fromZ + (style.toZ - style.fromZ) * clamped;
+    const juce::Colour harmonic = HarmonicColour::interpolate (style.colFrom, style.colTo, clamped);
+    return applyAerialPerspective (harmonic, zAtT, juce::jlimit (0.0f, 1.0f, alpha), style.aerialResistance);
+}
+
+void HarmonyVisualizerAudioProcessorEditor::fillSurfaceWithAurora (
+    juce::Graphics& g,
+    const IntervalSurface::Style& style,
+    const juce::Path& shapePath,
+    const IntervalSurface::AuroraFill& fill)
+{
+    juce::Point<float> axisEnd = fill.axisEnd;
+    if (fill.axisStart.getDistanceFrom (axisEnd) < 1.5f)
+        axisEnd.y += 1.5f;
+
+    juce::ColourGradient grad (
+        getSurfaceColour (style, fill.tStart, fill.alphaStart), fill.axisStart.x, fill.axisStart.y,
+        getSurfaceColour (style, fill.tEnd,   fill.alphaEnd),   axisEnd.x,        axisEnd.y,
+        false);
+
+    for (int s = 1; s <= kSurfaceInnerStops; ++s)
+    {
+        const float frac = static_cast<float> (s) / static_cast<float> (kSurfaceInnerStops + 1);
+        const float tVal = fill.tStart + (fill.tEnd - fill.tStart) * frac;
+        const float aVal = fill.alphaStart + (fill.alphaEnd - fill.alphaStart) * frac;
+        grad.addColour (static_cast<double> (frac), getSurfaceColour (style, tVal, aVal));
+    }
+
+    g.setGradientFill (grad);
+    g.fillPath (shapePath);
+
+    // 分割線を一切作らずに同一パスへ柔らかなラジアル光沢を重ね、ガラス／オーロラ膜の透明感を出す（最新遷移のみ）
+    if (! style.isLatestTransition || fill.sheenRadius <= 4.0f)
+        return;
+
+    const float sheenAlpha = juce::jlimit (0.0f, 1.0f, kSheenAlphaScale * std::max (fill.alphaStart, fill.alphaEnd));
+    if (sheenAlpha < 0.003f)
+        return;
+
+    const juce::Colour midCol = getSurfaceColour (style, fill.tMid, 1.0f)
+                                    .interpolatedWith (juce::Colours::white, kSheenWhiteMix);
+    const juce::Point<float> rimPt = fill.sheenCenter + juce::Point<float> (fill.sheenRadius, 0.0f);
+    juce::ColourGradient radialSheen (
+        midCol.withAlpha (sheenAlpha), fill.sheenCenter.x, fill.sheenCenter.y,
+        midCol.withAlpha (0.0f),       rimPt.x,            rimPt.y,
+        true);
+    radialSheen.addColour (0.55, midCol.withAlpha (sheenAlpha * 0.38f));
+    g.setGradientFill (radialSheen);
+    g.fillPath (shapePath);
 }
 
 void HarmonyVisualizerAudioProcessorEditor::drawSingleVoiceLeadingThread (
@@ -416,6 +1259,16 @@ void HarmonyVisualizerAudioProcessorEditor::drawSingleVoiceLeadingThread (
         aerialResistance = std::max (aerialResistance, 0.22f);
     }
 
+    // リボンの縁になっている声部線は、リボンの始点側・終点側の色をわずかに混ぜて、リボンと馴染ませる
+    // （声部自身の色が主のまま。リボンに接しない線は変化しない）
+    const auto tint = surfaceLineTints.find ({ conn.fromGenerationIndex, conn.toGenerationIndex,
+                                               conn.fromCircleIndex,     conn.toCircleIndex });
+    if (tint != surfaceLineTints.end())
+    {
+        rawStartColour = rawStartColour.interpolatedWith (tint->second.colFrom, kLineRibbonTintMix);
+        rawEndColour   = rawEndColour.interpolatedWith   (tint->second.colTo,   kLineRibbonTintMix);
+    }
+
     const float finalFromAlpha = juce::jlimit (0.0f, 1.0f, fromAlpha * alphaBoost);
     const float finalToAlpha   = juce::jlimit (0.0f, 1.0f, toAlpha   * alphaBoost);
     const float strokeWidth    = std::max (0.75f, baseThickness * thicknessMultiplier);
@@ -434,41 +1287,33 @@ void HarmonyVisualizerAudioProcessorEditor::drawSingleVoiceLeadingThread (
     const float toBlur   = getDepthOfFieldBlurFactor (toZ);
     const float avgBlur  = 0.5f * (fromBlur + toBlur);
 
+    auto drawGradientLayer = [&] (float width, float fromAlphaScale, float toAlphaScale)
+    {
+        juce::ColourGradient grad (
+            startColour.withMultipliedAlpha (finalFromAlpha * fromAlphaScale), pFrom.x, pFrom.y,
+            endColour.withMultipliedAlpha   (finalToAlpha   * toAlphaScale),   pTo.x,   pTo.y,
+            false);
+        g.setGradientFill (grad);
+        g.drawLine (line, width);
+    };
+
     // Layer 1: 最外層ロングテール裾野（大気中に広がる極めて淡い超広域オーラ）
     // 中心から外側へ向けて幅が指数的・幾何級数的に広がる比率を維持したまま、全体をスマートに縮小
     const float wideTailWidth = strokeWidth * (conn.isBassLine() ? 5.2f : 4.5f) * (1.0f + avgBlur * 0.70f);
-    juce::ColourGradient wideTailGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.065f + fromBlur * 0.055f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.085f + toBlur   * 0.050f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (wideTailGrad);
-    g.drawLine (line, wideTailWidth);
+    drawGradientLayer (wideTailWidth, 0.065f + fromBlur * 0.055f, 0.085f + toBlur * 0.050f);
 
     // Layer 2: 外層ソフトハロー（ロングテールの中間裾野を滑らかに繋ぐ柔らかい光彩）
     const float haloWidth = strokeWidth * (conn.isBassLine() ? 2.8f : 2.4f) * (1.0f + avgBlur * 0.55f);
-    juce::ColourGradient broadGlowGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.15f + fromBlur * 0.11f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.19f + toBlur   * 0.09f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (broadGlowGrad);
-    g.drawLine (line, haloWidth);
+    drawGradientLayer (haloWidth, 0.15f + fromBlur * 0.11f, 0.19f + toBlur * 0.09f);
 
     // Layer 3: 中間層ソフトガウスローブ（ボケの中核を担う充実した光帯）
     const float bloomWidth = strokeWidth * (conn.isBassLine() ? 1.55f : 1.35f) * (1.0f + avgBlur * 0.38f);
-    juce::ColourGradient innerBloomGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.36f + fromBlur * 0.08f)), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.44f + toBlur   * 0.07f)), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (innerBloomGrad);
-    g.drawLine (line, bloomWidth);
+    drawGradientLayer (bloomWidth, 0.36f + fromBlur * 0.08f, 0.44f + toBlur * 0.07f);
 
     // Layer 4: メインのカラー光線ビーム（奥ではエッジの鋭さを落として周囲のボケに溶け込ませる）
-    juce::ColourGradient mainBeamGrad (
-        startColour.withMultipliedAlpha (finalFromAlpha * (0.85f * (1.0f - fromBlur * 0.45f))), pFrom.x, pFrom.y,
-        endColour.withMultipliedAlpha   (finalToAlpha   * (0.95f * (1.0f - toBlur   * 0.45f))), pTo.x,   pTo.y,
-        false);
-    g.setGradientFill (mainBeamGrad);
-    g.drawLine (line, strokeWidth * 0.75f * (1.0f + avgBlur * 0.15f));
+    drawGradientLayer (strokeWidth * 0.75f * (1.0f + avgBlur * 0.15f),
+                       0.85f * (1.0f - fromBlur * 0.45f),
+                       0.95f * (1.0f - toBlur   * 0.45f));
 
     // Layer 5: 中心高エネルギーコア（手前はシャープなピントの芯、奥に行くほどボケて消失する）
     const float coreWidth = std::max (0.6f, strokeWidth * 0.30f);
@@ -654,16 +1499,12 @@ void HarmonyVisualizerAudioProcessorEditor::drawChordRingAndPolygon (
         for (size_t j = i + 1; j < chord.circleIndices.size(); ++j)
         {
             const int idxB = chord.circleIndices[j];
-            int dist = std::abs (idxA - idxB);
-            if (dist > 6)
-                dist = 12 - dist;
+            const int dist = ChordEvent::circleDistance (idxA, idxB);
 
             const juce::Point<float> endPoint = projection.projectCircleIndex (idxB, z, 1.0f);
             const juce::Line<float> intervalLine (startPoint, endPoint);
 
-            const juce::Colour baseIntervalCol = (dist >= 1 && dist <= 6)
-                ? pitchLine_colours[static_cast<size_t> (dist)]
-                : juce::Colours::white;
+            const juce::Colour baseIntervalCol = getIntervalColour (dist, 1.0f);
 
             float lineAlpha = effectiveAlpha;
             // 最前面コードは発光ブルームを付加せず、線幅のみ適度に太くしてクリーンに際立たせる
