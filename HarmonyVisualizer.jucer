@@ -25,6 +25,8 @@
             file="Source/IntervalSurface.h"/>
       <FILE id="PrsPj1" name="PerspectiveProjection.h" compile="0" resource="0"
             file="Source/PerspectiveProjection.h"/>
+      <FILE id="SplRs1" name="SplitResolution.h" compile="0" resource="0"
+            file="Source/SplitResolution.h"/>
       <FILE id="VcLdS1" name="VoiceLeadingSolver.h" compile="0" resource="0"
             file="Source/VoiceLeadingSolver.h"/>
     </GROUP>

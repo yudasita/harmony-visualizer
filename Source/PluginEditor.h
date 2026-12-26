@@ -16,6 +16,7 @@
 #include "HarmonicColour.h"
 #include "IntervalSurface.h"
 #include "PerspectiveProjection.h"
+#include "SplitResolution.h"
 #include "VoiceLeadingSolver.h"
 #include <array>
 #include <vector>
@@ -146,10 +147,10 @@ private:
                                  int fromIdx,
                                  int toIdx,
                                  std::vector<VoiceLeadingConnection>& rawGroup,
-                                 const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
+                                 const std::vector<SplitResolution::Resolution>& splitResolutions);
     void drawSplitResolutionSurfaces (juce::Graphics& g,
                                       const std::deque<ChordEvent>& chords,
-                                      const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
+                                      const std::vector<SplitResolution::Resolution>& splitResolutions);
     void drawPairSurfaces (juce::Graphics& g,
                            const IntervalSurface::TransitionContext& ctx,
                            const ChordEvent& fromChord,
@@ -160,7 +161,7 @@ private:
                                   const ChordEvent& fromChord,
                                   const ChordEvent& toChord,
                                   const std::vector<VoiceLeadingConnection>& rawGroup,
-                                  const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
+                                  const std::vector<SplitResolution::Resolution>& splitResolutions);
     void drawIntervalSurface (juce::Graphics& g,
                               const IntervalSurface::Style& style,
                               const IntervalSurface::Quad& quad);

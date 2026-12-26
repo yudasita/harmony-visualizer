@@ -13,10 +13,9 @@
 #pragma once
 
 #include <JuceHeader.h>
-#include "VoiceLeadingSolver.h"
 #include <array>
 #include <cmath>
-#include <utility>
+#include <vector>
 
 namespace IntervalSurface
 {
@@ -31,13 +30,18 @@ namespace IntervalSurface
         bool hasIntervalChange;   // distFrom != distTo
     };
 
-    /** リボンの4頂点（始点コード辺 fromA-fromB、終点コード辺 toA-toB） */
+    /**
+     * リボンの頂点（始点コード辺 fromA-fromB、終点コード辺 toA-toB）
+     * 声部A側の縁が途中の世代を経由する場合は、その経由点を waypointsA に、fromA に近い順で持つ
+     * （経由点があるリボンは、4頂点ではなく多角形になる）
+     */
     struct Quad
     {
         juce::Point<float> fromA;
         juce::Point<float> fromB;
         juce::Point<float> toA;
         juce::Point<float> toB;
+        std::vector<juce::Point<float>> waypointsA;
     };
 
     /** リボン1枚の描画スタイル */
@@ -63,18 +67,6 @@ namespace IntervalSurface
         float fromAlpha = 1.0f;       // 始点コードのアルファ
         float toAlpha = 1.0f;         // 終点コードのアルファ（最新遷移は 1.0）
         bool isLatestTransition = false;
-    };
-
-    /**
-     * トライトーンのペアの2音が、別々の世代で解決するときのリボン情報
-     * 例: B+F -> C -> C+E のとき、B は1世代先の C へ、F は2世代先の E へ（世代スキップ）解決する
-     */
-    struct SplitResolution
-    {
-        int fromIdx = 0;                      // 始点コードの世代インデックス
-        std::pair<int, int> fromPair;         // 始点のトライトーンペア（五度圏インデックス）
-        VoiceLeadingConnection threadA;       // ペアの片方（fromPair.first）の接続
-        VoiceLeadingConnection threadB;       // ペアのもう片方（fromPair.second）の接続
     };
 
     /** 1つのパス（四角形または三角形）をオーロラグラデーションで塗るためのパラメータ */

@@ -554,7 +554,7 @@ namespace
     };
 
     // 同じ始点コード・同じトライトーンペアが、別々の世代で解決するリボンに既に含まれているか
-    bool isPairClaimedBySplit (const std::vector<IntervalSurface::SplitResolution>& splits,
+    bool isPairClaimedBySplit (const std::vector<SplitResolution::Resolution>& splits,
                                int fromIdx,
                                const std::pair<int, int>& pair) noexcept
     {
@@ -571,7 +571,7 @@ namespace
         const ChordEvent& fromChord,
         const ChordEvent& toChord,
         int fromIdx,
-        const std::vector<IntervalSurface::SplitResolution>& splits)
+        const std::vector<SplitResolution::Resolution>& splits)
     {
         std::vector<ConvergenceRibbon> ribbons;
         if (toChord.circleIndices.size() != 1)
@@ -601,60 +601,6 @@ namespace
 
         return ribbons;
     }
-
-    // 声部 fromCircle から出る接続のうち、最も近い世代（世代差が小さい）へのものを選ぶ
-    const VoiceLeadingConnection* findNearestConnectionFrom (const std::vector<VoiceLeadingConnection>& connections,
-                                                             int fromIdx,
-                                                             int fromCircle) noexcept
-    {
-        const VoiceLeadingConnection* best = nullptr;
-        for (const auto& conn : connections)
-        {
-            if (conn.fromGenerationIndex != fromIdx || conn.fromCircleIndex != fromCircle)
-                continue;
-
-            if (best == nullptr || conn.generationSpan < best->generationSpan)
-                best = &conn;
-        }
-        return best;
-    }
-
-    // トライトーンのペアの2音が、別々の世代へ解決する組み合わせを集める
-    // （片方ずつの解決・世代をまたぐ解決。少なくとも一方がトライトーン解決であること）
-    std::vector<IntervalSurface::SplitResolution> collectSplitResolutions (
-        const std::vector<VoiceLeadingConnection>& connections,
-        const std::deque<ChordEvent>& chords)
-    {
-        std::vector<IntervalSurface::SplitResolution> splits;
-
-        for (size_t fromIdx = 1; fromIdx < chords.size(); ++fromIdx)
-        {
-            const auto& fromChord = chords[fromIdx];
-            for (const auto& pair : fromChord.tritonePairs)
-            {
-                const auto* connA = findNearestConnectionFrom (connections, static_cast<int> (fromIdx), pair.first);
-                const auto* connB = findNearestConnectionFrom (connections, static_cast<int> (fromIdx), pair.second);
-                if (connA == nullptr || connB == nullptr)
-                    continue;
-
-                const bool resolvesInDifferentGenerations = (connA->toGenerationIndex != connB->toGenerationIndex);
-                if (! resolvesInDifferentGenerations
-                    || ! (connA->isTritoneResolution() || connB->isTritoneResolution()))
-                {
-                    continue;
-                }
-
-                IntervalSurface::SplitResolution split;
-                split.fromIdx   = static_cast<int> (fromIdx);
-                split.fromPair  = pair;
-                split.threadA   = *connA;
-                split.threadB   = *connB;
-                splits.push_back (split);
-            }
-        }
-
-        return splits;
-    }
 }
 
 void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurfaces (
@@ -678,7 +624,7 @@ void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurfaces (
     }
 
     // トライトーンの2音が別々の世代で解決する場合（片方ずつの解決・世代をまたぐ解決）は、世代グループをまたいで別途リボンにする
-    const auto splitResolutions = collectSplitResolutions (connections, chords);
+    const auto splitResolutions = SplitResolution::collect (connections, chords);
 
     for (auto& entry : genGroups)
     {
@@ -712,7 +658,7 @@ void HarmonyVisualizerAudioProcessorEditor::drawTransitionSurfaces (
     int fromIdx,
     int toIdx,
     std::vector<VoiceLeadingConnection>& rawGroup,
-    const std::vector<IntervalSurface::SplitResolution>& splitResolutions)
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
 {
     const bool isLatestTransition = (toIdx == 0);
     const float genDamp = generationDamping (fromIdx, toIdx);
@@ -792,7 +738,7 @@ void HarmonyVisualizerAudioProcessorEditor::drawConvergenceSurfaces (
     const ChordEvent& fromChord,
     const ChordEvent& toChord,
     const std::vector<VoiceLeadingConnection>& rawGroup,
-    const std::vector<IntervalSurface::SplitResolution>& splitResolutions)
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
 {
     const auto ribbons = collectConvergenceRibbons (rawGroup, fromChord, toChord, ctx.fromIdx, splitResolutions);
     if (ribbons.empty())
@@ -828,13 +774,15 @@ void HarmonyVisualizerAudioProcessorEditor::drawConvergenceSurfaces (
     }
 }
 
-// トライトーンの2音が別々の世代で解決するリボン（四角形：トライトーンペア -> 各音の解決先）
+// トライトーンの2音が別々の世代で解決するリボン（トライトーンペア -> 各音の解決先）
 // 例: B+F -> C -> C+E では、B は1世代先の C へ、F は2世代先の E へ解決する。
-// 始点は同じ世代、終点は2点が異なる奥行き（Z）にあるため、ねじれた帯になる
+// 先に解決した声部（B->C）が、その後も手前の世代まで続く（C->C）場合は、リボンの縁もその声部に沿って伸ばし、
+// 手前の辺が最新コードの C-E で平らになる多角形（B・F・E・手前の C・奥の C の五角形）にする。
+// 声部を手前の世代まで辿れない場合は、解決先の2点が異なる奥行きにある、ねじれた四角形のままにする
 void HarmonyVisualizerAudioProcessorEditor::drawSplitResolutionSurfaces (
     juce::Graphics& g,
     const std::deque<ChordEvent>& chords,
-    const std::vector<IntervalSurface::SplitResolution>& splitResolutions)
+    const std::vector<SplitResolution::Resolution>& splitResolutions)
 {
     // 解決先のコードの Z 位置とアルファ（最新コードは Z = 0、アルファ = 1）
     auto zOf     = [&] (int idx) noexcept { return (idx == 0) ? 0.0f : chords[static_cast<size_t> (idx)].zPosition; };
@@ -842,26 +790,42 @@ void HarmonyVisualizerAudioProcessorEditor::drawSplitResolutionSurfaces (
 
     for (const auto& split : splitResolutions)
     {
-        const int toIdxA = split.threadA.toGenerationIndex;
-        const int toIdxB = split.threadB.toGenerationIndex;
+        const int earlyGen = split.early.toGenerationIndex;
+        const int lateGen  = split.late.toGenerationIndex;
         const auto& fromChord = chords[static_cast<size_t> (split.fromIdx)];
+        const bool followsEarlyVoice = (split.earlyChain.size() >= 2);
 
-        const float dampA = generationDamping (split.fromIdx, toIdxA);
-        const float dampB = generationDamping (split.fromIdx, toIdxB);
-        if (std::max (dampA, dampB) <= 0.01f)
+        const float dampEarly = generationDamping (split.fromIdx, earlyGen);
+        const float dampLate  = generationDamping (split.fromIdx, lateGen);
+        if (std::max (dampEarly, dampLate) <= 0.01f)
             continue;
 
         IntervalSurface::TransitionContext ctx;
         ctx.fromIdx = split.fromIdx;
         ctx.fromZ = fromChord.zPosition;
-        ctx.toZ   = 0.5f * (zOf (toIdxA) + zOf (toIdxB));
-        ctx.genDamp = 0.5f * (dampA + dampB);
         ctx.fromAlpha = fromChord.alpha;
-        ctx.toAlpha   = 0.5f * (alphaOf (toIdxA) + alphaOf (toIdxB));
-        ctx.isLatestTransition = (std::min (toIdxA, toIdxB) == 0);
+        ctx.isLatestTransition = (lateGen == 0);
+        if (followsEarlyVoice)
+        {
+            // 手前の辺は、後から解決する声部の世代にそろう
+            ctx.toZ       = zOf (lateGen);
+            ctx.genDamp   = dampLate;
+            ctx.toAlpha   = alphaOf (lateGen);
+        }
+        else
+        {
+            ctx.toZ       = 0.5f * (zOf (earlyGen) + zOf (lateGen));
+            ctx.genDamp   = 0.5f * (dampEarly + dampLate);
+            ctx.toAlpha   = 0.5f * (alphaOf (earlyGen) + alphaOf (lateGen));
+        }
+
+        // 先に解決した声部の、手前側の端点（辿れた場合は後から解決する声部と同じ世代、辿れない場合は解決先そのもの）
+        const SplitResolution::Node earlyEnd = followsEarlyVoice
+            ? split.earlyChain.back()
+            : SplitResolution::Node { earlyGen, split.early.toCircleIndex };
 
         // 解決先の2音の間隔の色（C-E なら長3度）。同音ならスカイブルー
-        const int resolvedDist = ChordEvent::circleDistance (split.threadA.toCircleIndex, split.threadB.toCircleIndex);
+        const int resolvedDist = ChordEvent::circleDistance (earlyEnd.circle, split.late.toCircleIndex);
         const IntervalSurface::Candidate tritoneRef { 0, 0, 6, resolvedDist, true, true };
         const IntervalSurface::Style style = makeSurfaceStyle (ctx,
                                                                getIntervalColour (6, 1.0f),
@@ -871,17 +835,27 @@ void HarmonyVisualizerAudioProcessorEditor::drawSplitResolutionSurfaces (
         if (style.opacityFrom < 0.004f && style.opacityTo < 0.004f)
             continue;
 
-        const IntervalSurface::Quad quad {
-            projection.projectCircleIndex (split.threadA.fromCircleIndex, ctx.fromZ,        1.0f),
-            projection.projectCircleIndex (split.threadB.fromCircleIndex, ctx.fromZ,        1.0f),
-            projection.projectCircleIndex (split.threadA.toCircleIndex,   zOf (toIdxA),     1.0f),
-            projection.projectCircleIndex (split.threadB.toCircleIndex,   zOf (toIdxB),     1.0f)
+        IntervalSurface::Quad quad {
+            projection.projectCircleIndex (split.early.fromCircleIndex, ctx.fromZ,        1.0f),
+            projection.projectCircleIndex (split.late.fromCircleIndex,  ctx.fromZ,        1.0f),
+            projection.projectCircleIndex (earlyEnd.circle,             zOf (earlyEnd.gen), 1.0f),
+            projection.projectCircleIndex (split.late.toCircleIndex,    zOf (lateGen),    1.0f)
         };
+
+        // 経路の途中の点（末尾は手前の辺の端点なので含めない）を、先に解決した声部の縁の経由点にする
+        if (followsEarlyVoice)
+        {
+            for (size_t i = 0; i + 1 < split.earlyChain.size(); ++i)
+            {
+                const auto& node = split.earlyChain[i];
+                quad.waypointsA.push_back (projection.projectCircleIndex (node.circle, zOf (node.gen), 1.0f));
+            }
+        }
 
         drawIntervalSurface (g, style, quad);
 
-        recordSurfaceLineTint (split.threadA, style);
-        recordSurfaceLineTint (split.threadB, style);
+        recordSurfaceLineTint (split.early, style);
+        recordSurfaceLineTint (split.late, style);
     }
 }
 
@@ -913,7 +887,10 @@ void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurface (
     juce::Point<float> crossPt;
     float ta = 0.5f, tb = 0.5f;
 
-    if (IntervalSurface::findSegmentIntersection (quad.fromA, quad.toA, quad.fromB, quad.toB, crossPt, ta, tb))
+    // 声部Aの縁が経由点を持つ場合、声部Bの線と交差し得るのは、その最初の線分
+    const juce::Point<float> firstA = quad.waypointsA.empty() ? quad.toA : quad.waypointsA.front();
+
+    if (IntervalSurface::findSegmentIntersection (quad.fromA, firstA, quad.fromB, quad.toB, crossPt, ta, tb))
         fillCrossedVoiceSurface (g, style, quad, crossPt, ta, tb);
     else if (IntervalSurface::findSegmentIntersection (quad.fromA, quad.fromB, quad.toA, quad.toB, crossPt, ta, tb))
         fillCrossedChordEdgeSurface (g, style, quad, crossPt);
@@ -954,12 +931,19 @@ void HarmonyVisualizerAudioProcessorEditor::fillCrossedVoiceSurface (
     fillFrom.tMid       = 0.5f * tCross;
     fillSurfaceWithAurora (g, style, lobeFrom, fillFrom);
 
-    // Lobe 2: 交点 X から終点コード辺 (toB - toA) へ開く三角形
+    // Lobe 2: 交点 X から終点コード辺 (toB - toA) へ開く図形（経由点がなければ三角形、あれば経由点を含む多角形）
     juce::Path lobeTo;
     lobeTo.startNewSubPath (crossPt);
     lobeTo.lineTo (quad.toB);
     lobeTo.lineTo (quad.toA);
+    for (auto it = quad.waypointsA.rbegin(); it != quad.waypointsA.rend(); ++it)
+        lobeTo.lineTo (*it);
     lobeTo.closeSubPath();
+
+    juce::Point<float> lobeToVertexSum = crossPt + quad.toA + quad.toB;
+    for (const auto& waypoint : quad.waypointsA)
+        lobeToVertexSum += waypoint;
+    const float lobeToVertexCount = 3.0f + static_cast<float> (quad.waypointsA.size());
 
     const juce::Point<float> footTo = IntervalSurface::projectPointToLine (crossPt, quad.toA, quad.toB);
 
@@ -970,7 +954,7 @@ void HarmonyVisualizerAudioProcessorEditor::fillCrossedVoiceSurface (
     fillTo.tEnd       = 1.0f;
     fillTo.alphaStart = alphaCross;
     fillTo.alphaEnd   = style.opacityTo;
-    fillTo.sheenCenter = (quad.toA + quad.toB + crossPt) * (1.0f / 3.0f);
+    fillTo.sheenCenter = lobeToVertexSum * (1.0f / lobeToVertexCount);
     fillTo.sheenRadius = 0.52f * std::max (quad.toA.getDistanceFrom (quad.toB),
                                            footTo.getDistanceFrom (crossPt));
     fillTo.tMid       = 0.5f * (tCross + 1.0f);
@@ -1025,12 +1009,15 @@ void HarmonyVisualizerAudioProcessorEditor::fillConvexSurface (
     const IntervalSurface::Style& style,
     const IntervalSurface::Quad& quad)
 {
-    // 非交差の凸四角形：分割なしの単一パス＋両コード辺の平均法線軸グラデーションで滑らかに一括描画
+    // 非交差の凸図形：分割なしの単一パス＋両コード辺の平均法線軸グラデーションで滑らかに一括描画
+    // （声部Aの縁が途中の世代を経由する場合は、その経由点を含む多角形）
     juce::Path quadPath;
     quadPath.startNewSubPath (quad.fromA);
-    quadPath.lineTo (quad.fromB);
-    quadPath.lineTo (quad.toB);
+    for (const auto& waypoint : quad.waypointsA)
+        quadPath.lineTo (waypoint);
     quadPath.lineTo (quad.toA);
+    quadPath.lineTo (quad.toB);
+    quadPath.lineTo (quad.fromB);
     quadPath.closeSubPath();
 
     const juce::Point<float> midFrom  = (quad.fromA + quad.fromB) * 0.5f;
