@@ -221,15 +221,39 @@ private:
     juce::Rectangle<float> modalCardBounds;
     juce::Rectangle<float> modalCloseButtonBounds;
 
+    class SettingsContentComponent : public juce::Component
+    {
+    public:
+        void paint (juce::Graphics& g) override;
+        void mouseMove (const juce::MouseEvent& event) override;
+        void mouseExit (const juce::MouseEvent& event) override;
+        void mouseDown (const juce::MouseEvent& event) override;
+
+        void setExpanded (bool shouldExpand);
+        bool isExpanded() const noexcept { return expanded; }
+
+        std::function<void()> onToggleDisplayLayers;
+
+    private:
+        juce::Rectangle<float> getLayersHeaderBounds() const noexcept;
+
+        bool expanded { false };
+        bool isLayersHeaderHovered { false };
+    };
+
     juce::Slider historySizeSlider;
     juce::Slider quantizeWindowSlider;
     juce::Slider arpeggioThresholdSlider;
 
+    juce::ToggleButton showIntervalSurfacesToggle { "Interval Ribbons" };
     juce::ToggleButton showVoiceLeadingToggle { "Voice Leading Lines" };
     juce::ToggleButton showPastChordsToggle { "Past Chord Tunnel" };
     juce::ToggleButton showGuidesToggle { "Background Guides" };
     juce::ToggleButton showNoteNamesToggle { "Note Name Labels" };
     juce::ToggleButton showGuideDotsToggle { "12 Guide Dots" };
+
+    SettingsContentComponent settingsContent;
+    juce::Viewport settingsViewport;
 
     juce::TextButton resetSettingsButton { "Reset to Defaults" };
 

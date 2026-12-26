@@ -85,6 +85,7 @@ public:
     static constexpr double defaultQuantizeWindowMs = 60.0;
     static constexpr double defaultArpeggioThresholdMs = 450.0;
 
+    static constexpr bool defaultShowIntervalSurfaces = true;
     static constexpr bool defaultShowVoiceLeading = true;
     static constexpr bool defaultShowPastChords = true;
     static constexpr bool defaultShowGuides = true;
@@ -99,6 +100,9 @@ public:
 
     double getArpeggioThresholdMs() const noexcept;
     void setArpeggioThresholdMs (double ms);
+
+    bool getShowIntervalSurfaces() const noexcept;
+    void setShowIntervalSurfaces (bool show);
 
     bool getShowVoiceLeading() const noexcept;
     void setShowVoiceLeading (bool show);

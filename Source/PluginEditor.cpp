@@ -45,7 +45,7 @@ HarmonyVisualizerAudioProcessorEditor::HarmonyVisualizerAudioProcessorEditor (Ha
         slider.setColour (juce::Slider::textBoxTextColourId, juce::Colour (0xffe2e8f0));
         slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colour (0xff141824));
         slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colour (0xff2e374d));
-        addChildComponent (slider);
+        settingsContent.addAndMakeVisible (slider);
     };
 
     configureSlider (historySizeSlider, 2.0, 16.0, 1.0, " chords");
@@ -86,14 +86,29 @@ HarmonyVisualizerAudioProcessorEditor::HarmonyVisualizerAudioProcessorEditor (Ha
             lastSyncedSettingsRevision = audioProcessor.getSettingsRevision();
             repaint();
         };
-        addChildComponent (toggle);
+        settingsContent.addAndMakeVisible (toggle);
     };
 
+    configureToggle (showIntervalSurfacesToggle, &HarmonyVisualizerAudioProcessor::setShowIntervalSurfaces);
     configureToggle (showVoiceLeadingToggle, &HarmonyVisualizerAudioProcessor::setShowVoiceLeading);
     configureToggle (showPastChordsToggle, &HarmonyVisualizerAudioProcessor::setShowPastChords);
     configureToggle (showGuidesToggle, &HarmonyVisualizerAudioProcessor::setShowGuides);
     configureToggle (showNoteNamesToggle, &HarmonyVisualizerAudioProcessor::setShowNoteNames);
     configureToggle (showGuideDotsToggle, &HarmonyVisualizerAudioProcessor::setShowGuideDots);
+
+    settingsContent.onToggleDisplayLayers = [this]()
+    {
+        settingsContent.setExpanded (! settingsContent.isExpanded());
+        updateSettingsModalLayout();
+    };
+
+    settingsViewport.setViewedComponent (&settingsContent, false);
+    settingsViewport.setScrollBarsShown (true, false);
+    settingsViewport.setScrollBarThickness (5);
+    settingsViewport.getVerticalScrollBar().setColour (juce::ScrollBar::thumbColourId, juce::Colour (0xff475569));
+    settingsViewport.getVerticalScrollBar().setColour (juce::ScrollBar::trackColourId, juce::Colours::transparentBlack);
+    settingsViewport.getVerticalScrollBar().setColour (juce::ScrollBar::backgroundColourId, juce::Colours::transparentBlack);
+    addChildComponent (settingsViewport);
 
     resetSettingsButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff242c3d));
     resetSettingsButton.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff334155));
@@ -103,8 +118,7 @@ HarmonyVisualizerAudioProcessorEditor::HarmonyVisualizerAudioProcessorEditor (Ha
         audioProcessor.resetSettingsToDefaults();
         syncSettingsFromProcessor();
     };
-    addAndMakeVisible (resetSettingsButton);
-    resetSettingsButton.setVisible (false);
+    addChildComponent (resetSettingsButton);
 
     syncSettingsFromProcessor();
 
@@ -116,6 +130,7 @@ HarmonyVisualizerAudioProcessorEditor::HarmonyVisualizerAudioProcessorEditor (Ha
 HarmonyVisualizerAudioProcessorEditor::~HarmonyVisualizerAudioProcessorEditor()
 {
     stopTimer();
+    settingsViewport.setViewedComponent (nullptr, false);
 }
 
 //==============================================================================
@@ -222,12 +237,21 @@ void HarmonyVisualizerAudioProcessorEditor::drawPastChordLayers (juce::Graphics&
 
 void HarmonyVisualizerAudioProcessorEditor::drawVoiceLeadingConnections (juce::Graphics& g)
 {
-    if (!audioProcessor.getShowVoiceLeading())
+    const bool showRibbons = audioProcessor.getShowIntervalSurfaces();
+    const bool showLines   = audioProcessor.getShowVoiceLeading();
+
+    if (!showRibbons && !showLines)
+    {
+        surfaceLineTints.clear();
         return;
+    }
 
     const auto& chords = chordHistory.getChords();
     if (chords.size() <= 1)
+    {
+        surfaceLineTints.clear();
         return;
+    }
 
     // 離鍵時も最前面コードの明瞭さを維持し、奥との前後関係が逆転しないようにする（fgAlpha = 1.0f）
     constexpr float fgAlpha = 1.0f;
@@ -309,7 +333,13 @@ void HarmonyVisualizerAudioProcessorEditor::drawVoiceLeadingConnections (juce::G
     };
 
     // 0. インターバル・サーフェス（光膜リボン）を最下層として描画
-    drawIntervalSurfaces (g, connections);
+    if (showRibbons)
+        drawIntervalSurfaces (g, connections);
+    else
+        surfaceLineTints.clear();
+
+    if (!showLines)
+        return;
 
     // 1. 一般声部（PivotNote / Stepwise / Converged / TritoneResolution、世代スキップを含む）を奥から順に描画
     renderPass (false);
@@ -1366,62 +1396,67 @@ void HarmonyVisualizerAudioProcessorEditor::drawForegroundChordLayer (juce::Grap
     // 最前面のリング・ガイドドット・インターバル多角形・構成音ポイントを描画
     drawChordRingAndPolygon (g, foregroundChord, alphaMultiplier, true);
 
-    // 最前面（Z=0）の外周12音名ラベルを描画（中央テキストは廃止し3Dタイムトンネルの消失点視認性を確保）
-    if (audioProcessor.getShowNoteNames())
+    // 最前面（Z=0）の発音中ノート頂点オーラおよび外周12音名ラベルを描画
+    const bool showNoteNames = audioProcessor.getShowNoteNames();
+    const juce::Font regularFont (juce::FontOptions (labelCircle_fontsize, juce::Font::plain));
+    const juce::Font boldFont    (juce::FontOptions (labelCircle_fontsize * 1.06f, juce::Font::bold));
+
+    for (int i = 0; i < 12; ++i)
     {
-        const juce::Font regularFont (juce::FontOptions (labelCircle_fontsize, juce::Font::plain));
-        const juce::Font boldFont    (juce::FontOptions (labelCircle_fontsize * 1.06f, juce::Font::bold));
+        const bool isInChord  = foregroundChord.hasCircleIndex (i);
+        const bool isSounding = chordDetector.isCircleIndexSounding (i);
+        const bool isBass     = (i == foregroundChord.bassCircleIndex);
 
-        for (int i = 0; i < 12; ++i)
+        if (isSounding)
         {
-            const auto p = projection.projectCircleIndex (i, 0.0f, 1.1f);
-            const bool isInChord  = foregroundChord.hasCircleIndex (i);
-            const bool isSounding = chordDetector.isCircleIndexSounding (i);
-            const bool isBass     = (i == foregroundChord.bassCircleIndex);
+            const juce::Colour glowBase = isBass ? pointColour_root : juce::Colour (0xff38bdf8);
 
-            const juce::Rectangle<float> labelBounds (p.x - labelCircle_size * 0.5f,
-                                                     p.y - labelCircle_size * 0.5f,
-                                                     labelCircle_size,
-                                                     labelCircle_size);
+            // リング上の頂点ポイントに発音中の光彩オーラを付与（音名ラベル非表示時でも維持）
+            const auto ringPt = projection.projectCircleIndex (i, 0.0f, 1.0f);
+            const float ptHaloRadius = pitchPoint_radius * 2.6f;
+            juce::ColourGradient ptGlow (
+                glowBase.withAlpha (0.45f), ringPt.x, ringPt.y,
+                glowBase.withAlpha (0.0f),  ringPt.x + ptHaloRadius, ringPt.y,
+                true);
+            ptGlow.addColour (0.45, glowBase.withAlpha (0.20f));
+            g.setGradientFill (ptGlow);
+            g.fillEllipse (ringPt.x - ptHaloRadius, ringPt.y - ptHaloRadius, ptHaloRadius * 2.0f, ptHaloRadius * 2.0f);
+        }
 
-            if (isSounding)
-            {
-                // 現在押鍵中（またはペダル保持中）のアクティブ音：ネオングロー＋太字ハイライト
-                const juce::Colour glowBase = isBass ? pointColour_root : juce::Colour (0xff38bdf8);
+        if (!showNoteNames)
+            continue;
 
-                // 外周ソフトネオングロー（ラジアルグラデーション）
-                const float glowRadius = labelCircle_size * 0.62f;
-                juce::ColourGradient labelGlow (
-                    glowBase.withAlpha (0.36f), p.x, p.y,
-                    glowBase.withAlpha (0.0f),  p.x + glowRadius, p.y,
-                    true);
-                labelGlow.addColour (0.45, glowBase.withAlpha (0.16f));
-                g.setGradientFill (labelGlow);
-                g.fillEllipse (p.x - glowRadius, p.y - glowRadius, glowRadius * 2.0f, glowRadius * 2.0f);
+        const auto p = projection.projectCircleIndex (i, 0.0f, 1.1f);
+        const juce::Rectangle<float> labelBounds (p.x - labelCircle_size * 0.5f,
+                                                 p.y - labelCircle_size * 0.5f,
+                                                 labelCircle_size,
+                                                 labelCircle_size);
 
-                // リング上の頂点ポイントにも発音中の光彩オーラを付与
-                const auto ringPt = projection.projectCircleIndex (i, 0.0f, 1.0f);
-                const float ptHaloRadius = pitchPoint_radius * 2.6f;
-                juce::ColourGradient ptGlow (
-                    glowBase.withAlpha (0.45f), ringPt.x, ringPt.y,
-                    glowBase.withAlpha (0.0f),  ringPt.x + ptHaloRadius, ringPt.y,
-                    true);
-                ptGlow.addColour (0.45, glowBase.withAlpha (0.20f));
-                g.setGradientFill (ptGlow);
-                g.fillEllipse (ringPt.x - ptHaloRadius, ringPt.y - ptHaloRadius, ptHaloRadius * 2.0f, ptHaloRadius * 2.0f);
+        if (isSounding)
+        {
+            // 現在押鍵中（またはペダル保持中）のアクティブ音：外周ネオングロー＋太字ハイライト
+            const juce::Colour glowBase = isBass ? pointColour_root : juce::Colour (0xff38bdf8);
 
-                g.setFont (boldFont);
-                g.setColour (juce::Colours::white);
-                g.drawText (circleNoteNames[i], labelBounds, juce::Justification::centred);
-            }
-            else
-            {
-                // 離鍵後の確定構成音はクリーンな通常ハイライト（発光なし）、非構成音は控えめなグレー
-                g.setFont (regularFont);
-                const juce::Colour textColour = isInChord ? pointColour.withAlpha (0.88f) : inactiveNoteColour;
-                g.setColour (textColour);
-                g.drawText (circleNoteNames[i], labelBounds, juce::Justification::centred);
-            }
+            const float glowRadius = labelCircle_size * 0.62f;
+            juce::ColourGradient labelGlow (
+                glowBase.withAlpha (0.36f), p.x, p.y,
+                glowBase.withAlpha (0.0f),  p.x + glowRadius, p.y,
+                true);
+            labelGlow.addColour (0.45, glowBase.withAlpha (0.16f));
+            g.setGradientFill (labelGlow);
+            g.fillEllipse (p.x - glowRadius, p.y - glowRadius, glowRadius * 2.0f, glowRadius * 2.0f);
+
+            g.setFont (boldFont);
+            g.setColour (juce::Colours::white);
+            g.drawText (circleNoteNames[i], labelBounds, juce::Justification::centred);
+        }
+        else
+        {
+            // 離鍵後の確定構成音はクリーンな通常ハイライト（発光なし）、非構成音は控えめなグレー
+            g.setFont (regularFont);
+            const juce::Colour textColour = isInChord ? pointColour.withAlpha (0.88f) : inactiveNoteColour;
+            g.setColour (textColour);
+            g.drawText (circleNoteNames[i], labelBounds, juce::Justification::centred);
         }
     }
 }
@@ -1638,6 +1673,7 @@ void HarmonyVisualizerAudioProcessorEditor::syncSettingsFromProcessor()
     quantizeWindowSlider.setValue (quantizeMs, juce::dontSendNotification);
     arpeggioThresholdSlider.setValue (arpeggioMs, juce::dontSendNotification);
 
+    showIntervalSurfacesToggle.setToggleState (audioProcessor.getShowIntervalSurfaces(), juce::dontSendNotification);
     showVoiceLeadingToggle.setToggleState (audioProcessor.getShowVoiceLeading(), juce::dontSendNotification);
     showPastChordsToggle.setToggleState (audioProcessor.getShowPastChords(), juce::dontSendNotification);
     showGuidesToggle.setToggleState (audioProcessor.getShowGuides(), juce::dontSendNotification);
@@ -1645,6 +1681,137 @@ void HarmonyVisualizerAudioProcessorEditor::syncSettingsFromProcessor()
     showGuideDotsToggle.setToggleState (audioProcessor.getShowGuideDots(), juce::dontSendNotification);
 
     lastSyncedSettingsRevision = audioProcessor.getSettingsRevision();
+}
+
+namespace
+{
+    constexpr int kSettingsScrollBarGutter        = 6; // 5px スクロールバー + 1px 余白を常に確保し、スクロール有無による横幅ズレを防止
+    constexpr int kSettingsLeftPad                = 14;
+    constexpr int kSettingsRightPad               = 8; // kSettingsScrollBarGutter(6) + 8 = 14 でヘッダー/フッターと左右対称
+    constexpr int kSettingsContentTopPad          = 6;
+    constexpr int kSettingsSliderRowStep          = 44;
+    constexpr int kSettingsLayersSectionGap       = 10;
+    constexpr int kSettingsLayersHeaderH          = 24;
+    constexpr int kSettingsLayersToggleGap        = 4;
+    constexpr int kSettingsToggleH                = 20;
+    constexpr int kSettingsToggleStep             = 23;
+    constexpr int kSettingsContentBottomPad       = 8;
+
+    constexpr int kSettingsLayersSectionTop       = kSettingsContentTopPad + kSettingsSliderRowStep * 3 + kSettingsLayersSectionGap; // 148
+    constexpr int kSettingsLayersHeaderTop        = kSettingsLayersSectionTop + 2; // 150
+    constexpr int kSettingsToggleTop              = kSettingsLayersHeaderTop + kSettingsLayersHeaderH + kSettingsLayersToggleGap; // 178
+    constexpr int kSettingsCollapsedContentHeight = kSettingsLayersHeaderTop + kSettingsLayersHeaderH + kSettingsContentBottomPad; // 182
+    constexpr int kSettingsExpandedContentHeight  = kSettingsToggleTop + kSettingsToggleStep * 5 + kSettingsToggleH + kSettingsContentBottomPad; // 321
+}
+
+juce::Rectangle<float> HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::getLayersHeaderBounds() const noexcept
+{
+    const float w = static_cast<float> (getWidth());
+    return juce::Rectangle<float> (8.0f,
+                                   static_cast<float> (kSettingsLayersHeaderTop),
+                                   juce::jmax (0.0f, w - 10.0f),
+                                   static_cast<float> (kSettingsLayersHeaderH));
+}
+
+void HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::setExpanded (bool shouldExpand)
+{
+    if (expanded == shouldExpand)
+        return;
+
+    expanded = shouldExpand;
+    repaint();
+}
+
+void HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::paint (juce::Graphics& g)
+{
+    const float contentX = static_cast<float> (kSettingsLeftPad);
+    const float contentW = static_cast<float> (getWidth() - kSettingsLeftPad - kSettingsRightPad);
+    if (contentW <= 0.0f)
+        return;
+
+    const float baseTop = static_cast<float> (kSettingsContentTopPad);
+    const float rowStep = static_cast<float> (kSettingsSliderRowStep);
+
+    g.setFont (juce::FontOptions (11.0f));
+    g.setColour (juce::Colour (0xffcbd5e1));
+    g.drawText ("History Generations",
+                juce::Rectangle<float> (contentX, baseTop, contentW, 16.0f),
+                juce::Justification::centredLeft, false);
+
+    g.drawText ("Quantize Window",
+                juce::Rectangle<float> (contentX, baseTop + rowStep, contentW, 16.0f),
+                juce::Justification::centredLeft, false);
+
+    g.drawText ("Arpeggio Window",
+                juce::Rectangle<float> (contentX, baseTop + rowStep * 2.0f, contentW, 16.0f),
+                juce::Justification::centredLeft, false);
+
+    // セクション区切り線 ＆ 折りたたみ可能な表示レイヤー設定見出し
+    const float layersSectionTop = static_cast<float> (kSettingsLayersSectionTop);
+    g.setColour (juce::Colour (0xff2a3245).withAlpha (0.8f));
+    g.drawHorizontalLine (static_cast<int> (layersSectionTop),
+                          12.0f,
+                          static_cast<float> (getWidth()) - 6.0f);
+
+    const juce::Rectangle<float> headerBounds = getLayersHeaderBounds();
+    if (isLayersHeaderHovered)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.06f));
+        g.fillRoundedRectangle (headerBounds, 4.0f);
+    }
+
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.setColour (isLayersHeaderHovered ? juce::Colour (0xffcbd5e1) : juce::Colour (0xff94a3b8));
+    g.drawText ("DISPLAY LAYERS",
+                juce::Rectangle<float> (contentX, headerBounds.getY(), contentW - 18.0f, headerBounds.getHeight()),
+                juce::Justification::centredLeft, false);
+
+    // 開閉状態を示すシェブロンアイコン（右向き: 折りたたみ / 下向き: 展開）
+    const float cx = contentX + contentW - 7.0f;
+    const float cy = headerBounds.getCentreY();
+    juce::Path chevron;
+    if (expanded)
+    {
+        chevron.startNewSubPath (cx - 3.5f, cy - 1.5f);
+        chevron.lineTo (cx, cy + 2.2f);
+        chevron.lineTo (cx + 3.5f, cy - 1.5f);
+    }
+    else
+    {
+        chevron.startNewSubPath (cx - 1.8f, cy - 3.5f);
+        chevron.lineTo (cx + 2.0f, cy);
+        chevron.lineTo (cx - 1.8f, cy + 3.5f);
+    }
+    g.strokePath (chevron, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::mouseMove (const juce::MouseEvent& event)
+{
+    const bool hovered = getLayersHeaderBounds().contains (event.position);
+    if (hovered != isLayersHeaderHovered)
+    {
+        isLayersHeaderHovered = hovered;
+        setMouseCursor (isLayersHeaderHovered ? juce::MouseCursor::PointingHandCursor
+                                              : juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::mouseExit (const juce::MouseEvent& event)
+{
+    juce::ignoreUnused (event);
+    if (isLayersHeaderHovered)
+    {
+        isLayersHeaderHovered = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        repaint();
+    }
+}
+
+void HarmonyVisualizerAudioProcessorEditor::SettingsContentComponent::mouseDown (const juce::MouseEvent& event)
+{
+    if (getLayersHeaderBounds().contains (event.position) && onToggleDisplayLayers)
+        onToggleDisplayLayers();
 }
 
 void HarmonyVisualizerAudioProcessorEditor::setSettingsModalOpen (bool shouldOpen)
@@ -1680,60 +1847,61 @@ void HarmonyVisualizerAudioProcessorEditor::updateSettingsModalLayout()
                                                      24.0f);
 
     const bool showControls = (settingsModalAlpha > 0.05f);
-    historySizeSlider.setVisible (showControls);
-    quantizeWindowSlider.setVisible (showControls);
-    arpeggioThresholdSlider.setVisible (showControls);
-    showVoiceLeadingToggle.setVisible (showControls);
-    showPastChordsToggle.setVisible (showControls);
-    showGuidesToggle.setVisible (showControls);
-    showNoteNamesToggle.setVisible (showControls);
-    showGuideDotsToggle.setVisible (showControls);
+    settingsViewport.setVisible (showControls);
     resetSettingsButton.setVisible (showControls);
 
-    historySizeSlider.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    quantizeWindowSlider.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    arpeggioThresholdSlider.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    showVoiceLeadingToggle.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    showPastChordsToggle.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    showGuidesToggle.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    showNoteNamesToggle.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
-    showGuideDotsToggle.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
+    settingsViewport.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
     resetSettingsButton.setInterceptsMouseClicks (isSettingsModalOpen, isSettingsModalOpen);
 
     if (showControls)
     {
-        historySizeSlider.setAlpha (settingsModalAlpha);
-        quantizeWindowSlider.setAlpha (settingsModalAlpha);
-        arpeggioThresholdSlider.setAlpha (settingsModalAlpha);
-        showVoiceLeadingToggle.setAlpha (settingsModalAlpha);
-        showPastChordsToggle.setAlpha (settingsModalAlpha);
-        showGuidesToggle.setAlpha (settingsModalAlpha);
-        showNoteNamesToggle.setAlpha (settingsModalAlpha);
-        showGuideDotsToggle.setAlpha (settingsModalAlpha);
+        settingsViewport.setAlpha (settingsModalAlpha);
         resetSettingsButton.setAlpha (settingsModalAlpha);
-
-        const int contentX = static_cast<int> (std::round (modalCardBounds.getX() + 14.0f));
-        const int contentW = static_cast<int> (std::round (modalCardBounds.getWidth() - 28.0f));
-        const int baseTop = static_cast<int> (std::round (modalCardBounds.getY() + 50.0f));
-        const int rowStep = 44;
-
-        historySizeSlider.setBounds (contentX, baseTop + 16, contentW, 22);
-        quantizeWindowSlider.setBounds (contentX, baseTop + rowStep + 16, contentW, 22);
-        arpeggioThresholdSlider.setBounds (contentX, baseTop + rowStep * 2 + 16, contentW, 22);
-
-        const int layersTop = baseTop + rowStep * 3 + 12;
-        const int toggleH = 20;
-        const int toggleStep = 22;
-
-        showVoiceLeadingToggle.setBounds (contentX, layersTop + 16, contentW, toggleH);
-        showPastChordsToggle.setBounds (contentX, layersTop + 16 + toggleStep, contentW, toggleH);
-        showGuidesToggle.setBounds (contentX, layersTop + 16 + toggleStep * 2, contentW, toggleH);
-        showNoteNamesToggle.setBounds (contentX, layersTop + 16 + toggleStep * 3, contentW, toggleH);
-        showGuideDotsToggle.setBounds (contentX, layersTop + 16 + toggleStep * 4, contentW, toggleH);
 
         const int resetBtnH = 24;
         const int resetBtnY = static_cast<int> (std::round (modalCardBounds.getBottom() - 74.0f));
-        resetSettingsButton.setBounds (contentX, resetBtnY, contentW, resetBtnH);
+        const int btnX = static_cast<int> (std::round (modalCardBounds.getX() + 14.0f));
+        const int btnW = static_cast<int> (std::round (modalCardBounds.getWidth() - 28.0f));
+        resetSettingsButton.setBounds (btnX, resetBtnY, btnW, resetBtnH);
+
+        const int vpX = static_cast<int> (std::round (modalCardBounds.getX()));
+        const int vpY = static_cast<int> (std::round (modalCardBounds.getY() + 45.0f));
+        const int vpW = static_cast<int> (std::round (modalCardBounds.getWidth()));
+        const int vpH = juce::jmax (0, resetBtnY - 6 - vpY);
+        settingsViewport.setBounds (vpX, vpY, vpW, vpH);
+
+        const bool showLayerToggles = settingsContent.isExpanded();
+        showIntervalSurfacesToggle.setVisible (showLayerToggles);
+        showVoiceLeadingToggle.setVisible (showLayerToggles);
+        showPastChordsToggle.setVisible (showLayerToggles);
+        showGuidesToggle.setVisible (showLayerToggles);
+        showNoteNamesToggle.setVisible (showLayerToggles);
+        showGuideDotsToggle.setVisible (showLayerToggles);
+
+        const int contentHeight = showLayerToggles ? kSettingsExpandedContentHeight : kSettingsCollapsedContentHeight;
+        const int innerW = juce::jmax (1, vpW - kSettingsScrollBarGutter);
+
+        if (settingsContent.getWidth() != innerW || settingsContent.getHeight() != contentHeight)
+        {
+            settingsContent.setSize (innerW, contentHeight);
+
+            const int contentX = kSettingsLeftPad;
+            const int contentW = juce::jmax (1, innerW - kSettingsLeftPad - kSettingsRightPad);
+
+            historySizeSlider.setBounds (contentX, kSettingsContentTopPad + 16, contentW, 22);
+            quantizeWindowSlider.setBounds (contentX, kSettingsContentTopPad + kSettingsSliderRowStep + 16, contentW, 22);
+            arpeggioThresholdSlider.setBounds (contentX, kSettingsContentTopPad + kSettingsSliderRowStep * 2 + 16, contentW, 22);
+
+            if (showLayerToggles)
+            {
+                showIntervalSurfacesToggle.setBounds (contentX, kSettingsToggleTop, contentW, kSettingsToggleH);
+                showVoiceLeadingToggle.setBounds (contentX, kSettingsToggleTop + kSettingsToggleStep, contentW, kSettingsToggleH);
+                showPastChordsToggle.setBounds (contentX, kSettingsToggleTop + kSettingsToggleStep * 2, contentW, kSettingsToggleH);
+                showGuidesToggle.setBounds (contentX, kSettingsToggleTop + kSettingsToggleStep * 3, contentW, kSettingsToggleH);
+                showNoteNamesToggle.setBounds (contentX, kSettingsToggleTop + kSettingsToggleStep * 4, contentW, kSettingsToggleH);
+                showGuideDotsToggle.setBounds (contentX, kSettingsToggleTop + kSettingsToggleStep * 5, contentW, kSettingsToggleH);
+            }
+        }
     }
 }
 
@@ -1848,38 +2016,8 @@ void HarmonyVisualizerAudioProcessorEditor::drawSettingsModalOverlay (juce::Grap
     g.drawLine (closeCenter.x + crossHalf, closeCenter.y - crossHalf,
                 closeCenter.x - crossHalf, closeCenter.y + crossHalf, 1.6f);
 
-    // 4. 各スライダー項目のラベル
-    const float baseTop = modalCardBounds.getY() + 50.0f;
-    const float rowStep = 44.0f;
-
-    g.setFont (juce::FontOptions (11.0f));
-    g.setColour (juce::Colour (0xffcbd5e1).withAlpha (a));
-    g.drawText ("History Generations",
-                juce::Rectangle<float> (contentX, baseTop, contentW, 16.0f),
-                juce::Justification::centredLeft, false);
-
-    g.drawText ("Quantize Window",
-                juce::Rectangle<float> (contentX, baseTop + rowStep, contentW, 16.0f),
-                juce::Justification::centredLeft, false);
-
-    g.drawText ("Arpeggio Window",
-                juce::Rectangle<float> (contentX, baseTop + rowStep * 2.0f, contentW, 16.0f),
-                juce::Justification::centredLeft, false);
-
-    // セクション区切り線 ＆ 表示レイヤー設定見出し
-    const float layersSectionTop = baseTop + rowStep * 3.0f + 10.0f;
-    g.setColour (juce::Colour (0xff2a3245).withAlpha (a * 0.8f));
-    g.drawHorizontalLine (static_cast<int> (layersSectionTop),
-                          modalCardBounds.getX() + 14.0f,
-                          modalCardBounds.getRight() - 14.0f);
-
-    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-    g.setColour (juce::Colour (0xff94a3b8).withAlpha (a));
-    g.drawText ("DISPLAY LAYERS",
-                juce::Rectangle<float> (contentX, layersSectionTop + 4.0f, contentW, 16.0f),
-                juce::Justification::centredLeft, false);
-
-    // 5. フッター区切り線 ＆ About（バージョン・ビルド情報）表示
+    // 4. フッター区切り線 ＆ About（バージョン・ビルド情報）表示
+    // （各スライダー・トグル項目のラベルは settingsViewport 内の SettingsContentComponent::paint で描画）
     const float footerLineY = modalCardBounds.getBottom() - 44.0f;
     g.setColour (juce::Colour (0xff2a3245).withAlpha (a));
     g.drawHorizontalLine (static_cast<int> (footerLineY),

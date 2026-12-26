@@ -266,6 +266,17 @@ void HarmonyVisualizerAudioProcessor::setArpeggioThresholdMs (double ms)
     settingsRevision.fetch_add (1, std::memory_order_relaxed);
 }
 
+bool HarmonyVisualizerAudioProcessor::getShowIntervalSurfaces() const noexcept
+{
+    return static_cast<bool> (settingsState.getProperty ("showIntervalSurfaces", defaultShowIntervalSurfaces));
+}
+
+void HarmonyVisualizerAudioProcessor::setShowIntervalSurfaces (bool show)
+{
+    settingsState.setProperty ("showIntervalSurfaces", show, nullptr);
+    settingsRevision.fetch_add (1, std::memory_order_relaxed);
+}
+
 bool HarmonyVisualizerAudioProcessor::getShowVoiceLeading() const noexcept
 {
     return static_cast<bool> (settingsState.getProperty ("showVoiceLeading", defaultShowVoiceLeading));
@@ -326,6 +337,7 @@ void HarmonyVisualizerAudioProcessor::resetSettingsToDefaults()
     settingsState.setProperty ("maxHistorySize", defaultMaxHistorySize, nullptr);
     settingsState.setProperty ("quantizeWindowMs", defaultQuantizeWindowMs, nullptr);
     settingsState.setProperty ("arpeggioThresholdMs", defaultArpeggioThresholdMs, nullptr);
+    settingsState.setProperty ("showIntervalSurfaces", defaultShowIntervalSurfaces, nullptr);
     settingsState.setProperty ("showVoiceLeading", defaultShowVoiceLeading, nullptr);
     settingsState.setProperty ("showPastChords", defaultShowPastChords, nullptr);
     settingsState.setProperty ("showGuides", defaultShowGuides, nullptr);
@@ -353,6 +365,7 @@ void HarmonyVisualizerAudioProcessor::setStateInformation (const void* data, int
                 setMaxHistorySize (static_cast<int> (restored.getProperty ("maxHistorySize", defaultMaxHistorySize)));
                 setQuantizeWindowMs (static_cast<double> (restored.getProperty ("quantizeWindowMs", defaultQuantizeWindowMs)));
                 setArpeggioThresholdMs (static_cast<double> (restored.getProperty ("arpeggioThresholdMs", defaultArpeggioThresholdMs)));
+                setShowIntervalSurfaces (static_cast<bool> (restored.getProperty ("showIntervalSurfaces", defaultShowIntervalSurfaces)));
                 setShowVoiceLeading (static_cast<bool> (restored.getProperty ("showVoiceLeading", defaultShowVoiceLeading)));
                 setShowPastChords (static_cast<bool> (restored.getProperty ("showPastChords", defaultShowPastChords)));
                 setShowGuides (static_cast<bool> (restored.getProperty ("showGuides", defaultShowGuides)));
