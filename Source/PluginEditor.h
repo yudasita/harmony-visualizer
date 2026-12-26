@@ -71,8 +71,7 @@ public:
         if (z <= 0.0f)
             return 0.0f;
 
-        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
-        const float normalizedZ = juce::jlimit (0.0f, 1.0f, z / maxZ);
+        const float normalizedZ = getNormalizedDepthZ (z);
 
         // 距離に応じた滑らかな大気減衰カーブ（手前はクリア、中〜奥でスレート背景へ溶け込む）
         const float baseFog = 1.0f - std::exp (-2.2f * normalizedZ);
@@ -89,8 +88,7 @@ public:
         if (z <= 0.0f)
             return 0.0f;
 
-        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
-        const float normalizedZ = juce::jlimit (0.0f, 1.0f, z / maxZ);
+        const float normalizedZ = getNormalizedDepthZ (z);
 
         // 1世代奥から緩やかにボケ始め、中〜奥で滑らかにピントが外れる光学レンズ特性を近似
         return juce::jlimit (0.0f, 1.0f, 1.0f - std::exp (-2.6f * normalizedZ));
@@ -133,6 +131,15 @@ private:
     ChordBoundaryDetector chordDetector;
     ChordHistoryQueue chordHistory { 8, 1.0f };
     PerspectiveProjection projection;
+
+    /**
+     * 深度 Z を履歴の最大深度に対して 0.0f〜1.0f に正規化して返す
+     */
+    float getNormalizedDepthZ (float z) const noexcept
+    {
+        const float maxZ = std::max (1.0f, static_cast<float> (chordHistory.getMaxHistorySize()) * chordHistory.getZSpacing());
+        return juce::jlimit (0.0f, 1.0f, z / maxZ);
+    }
 
     // Zソート（ペインターズアルゴリズム）描画用ヘルパー
     void drawBackgroundGuides (juce::Graphics& g);
