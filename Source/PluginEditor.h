@@ -145,7 +145,22 @@ private:
                                  const ChordEvent& toChord,
                                  int fromIdx,
                                  int toIdx,
-                                 std::vector<VoiceLeadingConnection>& rawGroup);
+                                 std::vector<VoiceLeadingConnection>& rawGroup,
+                                 const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
+    void drawSplitResolutionSurfaces (juce::Graphics& g,
+                                      const std::deque<ChordEvent>& chords,
+                                      const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
+    void drawPairSurfaces (juce::Graphics& g,
+                           const IntervalSurface::TransitionContext& ctx,
+                           const ChordEvent& fromChord,
+                           const ChordEvent& toChord,
+                           std::vector<VoiceLeadingConnection>& rawGroup);
+    void drawConvergenceSurfaces (juce::Graphics& g,
+                                  const IntervalSurface::TransitionContext& ctx,
+                                  const ChordEvent& fromChord,
+                                  const ChordEvent& toChord,
+                                  const std::vector<VoiceLeadingConnection>& rawGroup,
+                                  const std::vector<IntervalSurface::SplitResolution>& splitResolutions);
     void drawIntervalSurface (juce::Graphics& g,
                               const IntervalSurface::Style& style,
                               const IntervalSurface::Quad& quad);

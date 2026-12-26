@@ -13,8 +13,10 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "VoiceLeadingSolver.h"
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace IntervalSurface
 {
@@ -49,6 +51,30 @@ namespace IntervalSurface
         float opacityFrom = 0.0f;   // 始点側の最終不透明度（世代減衰・コードのアルファ込み）
         float opacityTo = 0.0f;     // 終点側の最終不透明度
         bool isLatestTransition = false;
+    };
+
+    /** 1つの世代遷移（fromChord -> toChord）全体で共通の描画条件 */
+    struct TransitionContext
+    {
+        int fromIdx = 0;              // 始点コードの世代インデックス
+        float fromZ = 0.0f;
+        float toZ = 0.0f;
+        float genDamp = 1.0f;         // 世代減衰（最新は 1.0、古い・世代スキップほど小さい）
+        float fromAlpha = 1.0f;       // 始点コードのアルファ
+        float toAlpha = 1.0f;         // 終点コードのアルファ（最新遷移は 1.0）
+        bool isLatestTransition = false;
+    };
+
+    /**
+     * トライトーンのペアの2音が、別々の世代で解決するときのリボン情報
+     * 例: B+F -> C -> C+E のとき、B は1世代先の C へ、F は2世代先の E へ（世代スキップ）解決する
+     */
+    struct SplitResolution
+    {
+        int fromIdx = 0;                      // 始点コードの世代インデックス
+        std::pair<int, int> fromPair;         // 始点のトライトーンペア（五度圏インデックス）
+        VoiceLeadingConnection threadA;       // ペアの片方（fromPair.first）の接続
+        VoiceLeadingConnection threadB;       // ペアのもう片方（fromPair.second）の接続
     };
 
     /** 1つのパス（四角形または三角形）をオーロラグラデーションで塗るためのパラメータ */
