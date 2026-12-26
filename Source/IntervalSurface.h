@@ -13,6 +13,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
 #include <cmath>
 
 namespace IntervalSurface
@@ -62,6 +63,17 @@ namespace IntervalSurface
         juce::Point<float> sheenCenter; // 光沢の中心
         float sheenRadius = 0.0f;
         float tMid = 0.5f;              // 光沢の色を決める位置（0〜1）
+    };
+
+    /** リボンの縁になる声部線を識別するキー：{ fromGenerationIndex, toGenerationIndex, fromCircleIndex, toCircleIndex } */
+    using ThreadKey = std::array<int, 4>;
+
+    /** リボンに接する声部線へ、わずかに混ぜるリボン側の色（線の意味を保ったまま馴染ませるため） */
+    struct LineTint
+    {
+        juce::Colour colFrom;   // リボン始点側の音程色（線の始点側に混ぜる）
+        juce::Colour colTo;     // リボン終点側の音程色（線の終点側に混ぜる）
+        float visibility = 0.0f; // リボンの見えやすさ（複数のリボンに接する線では、最も見えるものを採用）
     };
 
     //==========================================================================

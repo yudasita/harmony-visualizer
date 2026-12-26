@@ -167,6 +167,10 @@ private:
                                 const juce::Path& shapePath,
                                 const IntervalSurface::AuroraFill& fill);
     juce::Colour getSurfaceColour (const IntervalSurface::Style& style, float tNorm, float alpha) const;
+
+    // リボンの縁になった声部線へ、リボンの色をわずかに混ぜるための記録（毎フレーム、リボン描画時に更新し、線の描画時に参照）
+    void recordSurfaceLineTint (const VoiceLeadingConnection& conn, const IntervalSurface::Style& style);
+    std::map<IntervalSurface::ThreadKey, IntervalSurface::LineTint> surfaceLineTints;
     void drawSingleVoiceLeadingThread (juce::Graphics& g,
                                        const VoiceLeadingConnection& conn,
                                        float fromZ,

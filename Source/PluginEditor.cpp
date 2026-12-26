@@ -302,6 +302,10 @@ namespace
     constexpr float kSheenAlphaScale = 0.32f;
     constexpr float kSheenWhiteMix   = 0.34f;
 
+    // リボンの縁になる声部線へ混ぜるリボン色の割合。
+    // 声部自身の色（動いた距離の意味）を主としたまま、リボンとの一体感だけを足す程度に抑える
+    constexpr float kLineRibbonTintMix = 0.25f;
+
     // 世代遷移ごとのグループ化キー（奥の世代から手前の世代へ描画する Painter's Algorithm 順）
     struct TransitionKey
     {
@@ -524,6 +528,9 @@ void HarmonyVisualizerAudioProcessorEditor::drawIntervalSurfaces (
     juce::Graphics& g,
     const std::vector<VoiceLeadingConnection>& connections)
 {
+    // 前フレームの記録を破棄（リボンが無いフレームで古い色が残らないよう、早期 return より前に行う）
+    surfaceLineTints.clear();
+
     const auto& chords = chordHistory.getChords();
     if (chords.size() <= 1 || connections.empty())
         return;
@@ -620,7 +627,26 @@ void HarmonyVisualizerAudioProcessorEditor::drawTransitionSurfaces (
         };
 
         drawIntervalSurface (g, style, quad);
+
+        recordSurfaceLineTint (connA, style);
+        recordSurfaceLineTint (connB, style);
     }
+}
+
+void HarmonyVisualizerAudioProcessorEditor::recordSurfaceLineTint (
+    const VoiceLeadingConnection& conn,
+    const IntervalSurface::Style& style)
+{
+    const IntervalSurface::ThreadKey key { conn.fromGenerationIndex, conn.toGenerationIndex,
+                                           conn.fromCircleIndex,     conn.toCircleIndex };
+    const float visibility = style.opacityFrom + style.opacityTo;
+
+    // 複数のリボンに接する線は、最も見えやすいリボンの色に合わせる
+    const auto existing = surfaceLineTints.find (key);
+    if (existing != surfaceLineTints.end() && existing->second.visibility >= visibility)
+        return;
+
+    surfaceLineTints[key] = { style.colFrom, style.colTo, visibility };
 }
 
 // 継ぎ目ゼロ（Zero-Seam）連続ベクター光膜描画
@@ -963,6 +989,16 @@ void HarmonyVisualizerAudioProcessorEditor::drawSingleVoiceLeadingThread (
     {
         thicknessMultiplier *= (conn.generationSpan == 2) ? 0.88f : 0.80f;
         aerialResistance = std::max (aerialResistance, 0.22f);
+    }
+
+    // リボンの縁になっている声部線は、リボンの始点側・終点側の色をわずかに混ぜて、リボンと馴染ませる
+    // （声部自身の色が主のまま。リボンに接しない線は変化しない）
+    const auto tint = surfaceLineTints.find ({ conn.fromGenerationIndex, conn.toGenerationIndex,
+                                               conn.fromCircleIndex,     conn.toCircleIndex });
+    if (tint != surfaceLineTints.end())
+    {
+        rawStartColour = rawStartColour.interpolatedWith (tint->second.colFrom, kLineRibbonTintMix);
+        rawEndColour   = rawEndColour.interpolatedWith   (tint->second.colTo,   kLineRibbonTintMix);
     }
 
     const float finalFromAlpha = juce::jlimit (0.0f, 1.0f, fromAlpha * alphaBoost);
