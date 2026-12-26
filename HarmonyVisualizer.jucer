@@ -19,8 +19,14 @@
       <FILE id="ChdEv1" name="ChordEvent.h" compile="0" resource="0" file="Source/ChordEvent.h"/>
       <FILE id="ChdHQ1" name="ChordHistoryQueue.h" compile="0" resource="0"
             file="Source/ChordHistoryQueue.h"/>
+      <FILE id="HrmCl1" name="HarmonicColour.h" compile="0" resource="0"
+            file="Source/HarmonicColour.h"/>
+      <FILE id="IntSf1" name="IntervalSurface.h" compile="0" resource="0"
+            file="Source/IntervalSurface.h"/>
       <FILE id="PrsPj1" name="PerspectiveProjection.h" compile="0" resource="0"
             file="Source/PerspectiveProjection.h"/>
+      <FILE id="SplRs1" name="SplitResolution.h" compile="0" resource="0"
+            file="Source/SplitResolution.h"/>
       <FILE id="VcLdS1" name="VoiceLeadingSolver.h" compile="0" resource="0"
             file="Source/VoiceLeadingSolver.h"/>
     </GROUP>

@@ -13,10 +13,14 @@
 #include "ChordBoundaryDetector.h"
 #include "ChordEvent.h"
 #include "ChordHistoryQueue.h"
+#include "HarmonicColour.h"
+#include "IntervalSurface.h"
 #include "PerspectiveProjection.h"
+#include "SplitResolution.h"
 #include "VoiceLeadingSolver.h"
 #include <array>
 #include <vector>
+#include <map>
 #include <cmath>
 
 //==============================================================================
@@ -134,6 +138,55 @@ private:
     void drawBackgroundGuides (juce::Graphics& g);
     void drawPastChordLayers (juce::Graphics& g);
     void drawVoiceLeadingConnections (juce::Graphics& g);
+    void drawIntervalSurfaces (juce::Graphics& g, const std::vector<VoiceLeadingConnection>& connections);
+
+    // インターバル・サーフェス（光膜リボン）：世代遷移 → リボン候補 → 1枚の形状別描画 → グラデーション塗り
+    void drawTransitionSurfaces (juce::Graphics& g,
+                                 const ChordEvent& fromChord,
+                                 const ChordEvent& toChord,
+                                 int fromIdx,
+                                 int toIdx,
+                                 std::vector<VoiceLeadingConnection>& rawGroup,
+                                 const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawSplitResolutionSurfaces (juce::Graphics& g,
+                                      const std::deque<ChordEvent>& chords,
+                                      const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawPairSurfaces (juce::Graphics& g,
+                           const IntervalSurface::TransitionContext& ctx,
+                           const ChordEvent& fromChord,
+                           const ChordEvent& toChord,
+                           std::vector<VoiceLeadingConnection>& rawGroup);
+    void drawConvergenceSurfaces (juce::Graphics& g,
+                                  const IntervalSurface::TransitionContext& ctx,
+                                  const ChordEvent& fromChord,
+                                  const ChordEvent& toChord,
+                                  const std::vector<VoiceLeadingConnection>& rawGroup,
+                                  const std::vector<SplitResolution::Resolution>& splitResolutions);
+    void drawIntervalSurface (juce::Graphics& g,
+                              const IntervalSurface::Style& style,
+                              const IntervalSurface::Quad& quad);
+    void fillCrossedVoiceSurface (juce::Graphics& g,
+                                  const IntervalSurface::Style& style,
+                                  const IntervalSurface::Quad& quad,
+                                  juce::Point<float> crossPt,
+                                  float ta,
+                                  float tb);
+    void fillCrossedChordEdgeSurface (juce::Graphics& g,
+                                      const IntervalSurface::Style& style,
+                                      const IntervalSurface::Quad& quad,
+                                      juce::Point<float> crossPt);
+    void fillConvexSurface (juce::Graphics& g,
+                            const IntervalSurface::Style& style,
+                            const IntervalSurface::Quad& quad);
+    void fillSurfaceWithAurora (juce::Graphics& g,
+                                const IntervalSurface::Style& style,
+                                const juce::Path& shapePath,
+                                const IntervalSurface::AuroraFill& fill);
+    juce::Colour getSurfaceColour (const IntervalSurface::Style& style, float tNorm, float alpha) const;
+
+    // リボンの縁になった声部線へ、リボンの色をわずかに混ぜるための記録（毎フレーム、リボン描画時に更新し、線の描画時に参照）
+    void recordSurfaceLineTint (const VoiceLeadingConnection& conn, const IntervalSurface::Style& style);
+    std::map<IntervalSurface::ThreadKey, IntervalSurface::LineTint> surfaceLineTints;
     void drawSingleVoiceLeadingThread (juce::Graphics& g,
                                        const VoiceLeadingConnection& conn,
                                        float fromZ,
